@@ -1,0 +1,451 @@
+pub const AIR: u8 = 0;
+pub const GRASS: u8 = 1;
+pub const DIRT: u8 = 2;
+pub const STONE: u8 = 3;
+pub const COBBLE: u8 = 4;
+pub const SAND: u8 = 5;
+pub const LOG: u8 = 6;
+pub const LEAVES: u8 = 7;
+pub const PINE_LEAVES: u8 = 8;
+pub const PLANKS: u8 = 9;
+pub const BRICK: u8 = 10;
+pub const GLASS: u8 = 11;
+pub const SNOW: u8 = 12;
+pub const GLOWSTONE: u8 = 13;
+pub const WATER: u8 = 14;
+pub const STONE_BRICKS: u8 = 15;
+pub const MOSSY_COBBLE: u8 = 16;
+pub const OBSIDIAN: u8 = 17;
+pub const ICE: u8 = 18;
+pub const SEA_LANTERN: u8 = 19;
+pub const BEDROCK: u8 = 20;
+pub const CACTUS: u8 = 21;
+pub const PODZOL: u8 = 22;
+pub const RED_SAND: u8 = 23;
+pub const GRAVEL: u8 = 24;
+pub const CLAY: u8 = 25;
+pub const SPRUCE_LOG: u8 = 26;
+pub const BIRCH_LOG: u8 = 27;
+pub const BIRCH_LEAVES: u8 = 28;
+pub const MOSS_BLOCK: u8 = 29;
+pub const PUMPKIN: u8 = 30;
+pub const COAL_ORE: u8 = 31;
+pub const IRON_ORE: u8 = 32;
+pub const GOLD_ORE: u8 = 33;
+pub const DIAMOND_ORE: u8 = 34;
+pub const EMERALD_ORE: u8 = 35;
+pub const LAPIS_ORE: u8 = 36;
+pub const COAL_BLOCK: u8 = 37;
+pub const IRON_BLOCK: u8 = 38;
+pub const GOLD_BLOCK: u8 = 39;
+pub const DIAMOND_BLOCK: u8 = 40;
+pub const EMERALD_BLOCK: u8 = 41;
+pub const LAPIS_BLOCK: u8 = 42;
+pub const SPRUCE_PLANKS: u8 = 43;
+pub const BIRCH_PLANKS: u8 = 44;
+pub const MOSSY_STONE_BRICKS: u8 = 45;
+pub const CRACKED_STONE_BRICKS: u8 = 46;
+pub const CHISELED_STONE_BRICKS: u8 = 47;
+pub const SANDSTONE: u8 = 48;
+pub const RED_SANDSTONE: u8 = 49;
+pub const TERRACOTTA: u8 = 50;
+pub const BOOKSHELF: u8 = 51;
+pub const CRAFTING_TABLE: u8 = 52;
+pub const FURNACE: u8 = 53;
+pub const WHITE_WOOL: u8 = 54;
+pub const RED_WOOL: u8 = 55;
+pub const BLUE_WOOL: u8 = 56;
+pub const JUNGLE_LOG: u8 = 57;
+pub const JUNGLE_LEAVES: u8 = 58;
+pub const ACACIA_LOG: u8 = 59;
+pub const ACACIA_LEAVES: u8 = 60;
+pub const DARK_OAK_LOG: u8 = 61;
+pub const DARK_OAK_LEAVES: u8 = 62;
+pub const SHORT_GRASS: u8 = 63;
+pub const FERN: u8 = 64;
+pub const POPPY: u8 = 65;
+pub const DANDELION: u8 = 66;
+pub const CORNFLOWER: u8 = 67;
+pub const OXEYE_DAISY: u8 = 68;
+pub const RED_MUSHROOM: u8 = 69;
+pub const BROWN_MUSHROOM: u8 = 70;
+pub const DEAD_BUSH: u8 = 71;
+pub const BLOCK_COUNT: u8 = 72;
+pub const EMPTY_SLOT: u8 = u8::MAX;
+
+#[inline]
+pub const fn is_environment_plant(id: u8) -> bool {
+    id >= SHORT_GRASS && id <= DEAD_BUSH
+}
+
+pub const LIGHT_TRANSPARENT: u8 = 0;
+pub const LIGHT_OPAQUE: u8 = 1;
+pub const LIGHT_FOLIAGE: u8 = 2;
+
+const fn build_light_classes() -> [u8; 256] {
+    let mut table = [LIGHT_TRANSPARENT; 256];
+    let mut index = 0usize;
+    while index < 256 {
+        let block = index as u8;
+        if index < BLOCK_COUNT as usize {
+            if matches!(
+                block,
+                LEAVES
+                    | PINE_LEAVES
+                    | BIRCH_LEAVES
+                    | JUNGLE_LEAVES
+                    | ACACIA_LEAVES
+                    | DARK_OAK_LEAVES
+            ) || is_environment_plant(block)
+            {
+                table[index] = LIGHT_FOLIAGE;
+            } else if !matches!(block, AIR | GLASS | WATER | ICE) {
+                table[index] = LIGHT_OPAQUE;
+            }
+        }
+        index += 1;
+    }
+    table
+}
+
+pub static LIGHT_CLASSES: [u8; 256] = build_light_classes();
+
+#[derive(Clone, Copy, Debug)]
+pub struct BlockDef {
+    #[allow(dead_code)]
+    pub id: u8,
+    pub name_zh: &'static str,
+    pub name_en: &'static str,
+    #[allow(dead_code)]
+    pub solid: bool,
+    #[allow(dead_code)]
+    pub blocks_light: bool,
+    pub emissive: f32,
+}
+
+const fn make_def(
+    id: u8,
+    name_zh: &'static str,
+    name_en: &'static str,
+    solid: bool,
+    blocks_light: bool,
+    emissive: f32,
+) -> BlockDef {
+    BlockDef {
+        id,
+        name_zh,
+        name_en,
+        solid,
+        blocks_light,
+        emissive,
+    }
+}
+
+macro_rules! solid {
+    ($id:expr, $zh:expr, $en:expr) => {
+        make_def($id, $zh, $en, true, true, 0.0)
+    };
+}
+
+pub static DEFS: [BlockDef; BLOCK_COUNT as usize] = [
+    make_def(AIR, "空气", "AIR", false, false, 0.0),
+    solid!(GRASS, "草方块", "GRASS"),
+    solid!(DIRT, "泥土", "DIRT"),
+    solid!(STONE, "石头", "STONE"),
+    solid!(COBBLE, "圆石", "COBBLESTONE"),
+    solid!(SAND, "沙子", "SAND"),
+    solid!(LOG, "橡木原木", "OAK LOG"),
+    solid!(LEAVES, "橡树叶", "OAK LEAVES"),
+    solid!(PINE_LEAVES, "云杉叶", "PINE NEEDLES"),
+    solid!(PLANKS, "橡木木板", "OAK PLANKS"),
+    solid!(BRICK, "红砖", "BRICKS"),
+    make_def(GLASS, "玻璃", "GLASS", true, false, 0.0),
+    solid!(SNOW, "雪块", "SNOW"),
+    make_def(GLOWSTONE, "萤石", "GLOWSTONE", true, true, 0.95),
+    make_def(WATER, "水", "WATER", false, false, 0.0),
+    solid!(STONE_BRICKS, "石砖", "STONE BRICKS"),
+    solid!(MOSSY_COBBLE, "苔石", "MOSSY COBBLE"),
+    solid!(OBSIDIAN, "黑曜石", "OBSIDIAN"),
+    make_def(ICE, "冰", "PACKED ICE", true, false, 0.0),
+    make_def(SEA_LANTERN, "海晶灯", "SEA LANTERN", true, true, 0.85),
+    solid!(BEDROCK, "基岩", "BEDROCK"),
+    solid!(CACTUS, "仙人掌", "CACTUS"),
+    solid!(PODZOL, "灰化土", "PODZOL"),
+    solid!(RED_SAND, "红沙", "RED SAND"),
+    solid!(GRAVEL, "沙砾", "GRAVEL"),
+    solid!(CLAY, "黏土", "CLAY"),
+    solid!(SPRUCE_LOG, "云杉原木", "SPRUCE LOG"),
+    solid!(BIRCH_LOG, "白桦原木", "BIRCH LOG"),
+    solid!(BIRCH_LEAVES, "白桦树叶", "BIRCH LEAVES"),
+    solid!(MOSS_BLOCK, "苔藓块", "MOSS BLOCK"),
+    solid!(PUMPKIN, "南瓜", "PUMPKIN"),
+    solid!(COAL_ORE, "煤矿石", "COAL ORE"),
+    solid!(IRON_ORE, "铁矿石", "IRON ORE"),
+    solid!(GOLD_ORE, "金矿石", "GOLD ORE"),
+    solid!(DIAMOND_ORE, "钻石矿石", "DIAMOND ORE"),
+    solid!(EMERALD_ORE, "绿宝石矿石", "EMERALD ORE"),
+    solid!(LAPIS_ORE, "青金石矿石", "LAPIS ORE"),
+    solid!(COAL_BLOCK, "煤炭块", "BLOCK OF COAL"),
+    solid!(IRON_BLOCK, "铁块", "BLOCK OF IRON"),
+    solid!(GOLD_BLOCK, "金块", "BLOCK OF GOLD"),
+    solid!(DIAMOND_BLOCK, "钻石块", "BLOCK OF DIAMOND"),
+    solid!(EMERALD_BLOCK, "绿宝石块", "BLOCK OF EMERALD"),
+    solid!(LAPIS_BLOCK, "青金石块", "BLOCK OF LAPIS"),
+    solid!(SPRUCE_PLANKS, "云杉木板", "SPRUCE PLANKS"),
+    solid!(BIRCH_PLANKS, "白桦木板", "BIRCH PLANKS"),
+    solid!(MOSSY_STONE_BRICKS, "苔石砖", "MOSSY STONE BRICKS"),
+    solid!(CRACKED_STONE_BRICKS, "裂纹石砖", "CRACKED STONE BRICKS"),
+    solid!(CHISELED_STONE_BRICKS, "雕纹石砖", "CHISELED STONE BRICKS"),
+    solid!(SANDSTONE, "砂岩", "SANDSTONE"),
+    solid!(RED_SANDSTONE, "红砂岩", "RED SANDSTONE"),
+    solid!(TERRACOTTA, "陶瓦", "TERRACOTTA"),
+    solid!(BOOKSHELF, "书架", "BOOKSHELF"),
+    solid!(CRAFTING_TABLE, "工作台", "CRAFTING TABLE"),
+    solid!(FURNACE, "熔炉", "FURNACE"),
+    solid!(WHITE_WOOL, "白色羊毛", "WHITE WOOL"),
+    solid!(RED_WOOL, "红色羊毛", "RED WOOL"),
+    solid!(BLUE_WOOL, "蓝色羊毛", "BLUE WOOL"),
+    solid!(JUNGLE_LOG, "丛林原木", "JUNGLE LOG"),
+    solid!(JUNGLE_LEAVES, "丛林树叶", "JUNGLE LEAVES"),
+    solid!(ACACIA_LOG, "金合欢原木", "ACACIA LOG"),
+    solid!(ACACIA_LEAVES, "金合欢树叶", "ACACIA LEAVES"),
+    solid!(DARK_OAK_LOG, "深色橡木原木", "DARK OAK LOG"),
+    solid!(DARK_OAK_LEAVES, "深色橡木树叶", "DARK OAK LEAVES"),
+    make_def(SHORT_GRASS, "矮草", "SHORT GRASS", false, false, 0.0),
+    make_def(FERN, "蕨", "FERN", false, false, 0.0),
+    make_def(POPPY, "虞美人", "POPPY", false, false, 0.0),
+    make_def(DANDELION, "蒲公英", "DANDELION", false, false, 0.0),
+    make_def(CORNFLOWER, "矢车菊", "CORNFLOWER", false, false, 0.0),
+    make_def(OXEYE_DAISY, "滨菊", "OXEYE DAISY", false, false, 0.0),
+    make_def(RED_MUSHROOM, "红蘑菇", "RED MUSHROOM", false, false, 0.0),
+    make_def(
+        BROWN_MUSHROOM,
+        "棕蘑菇",
+        "BROWN MUSHROOM",
+        false,
+        false,
+        0.0,
+    ),
+    make_def(DEAD_BUSH, "枯萎灌木", "DEAD BUSH", false, false, 0.0),
+];
+
+pub const PALETTE_PAGES: usize = 8;
+
+pub const HOTBARS: [[u8; 9]; PALETTE_PAGES] = [
+    [
+        GRASS, DIRT, PODZOL, STONE, COBBLE, SAND, RED_SAND, GRAVEL, CLAY,
+    ],
+    [
+        LOG,
+        SPRUCE_LOG,
+        BIRCH_LOG,
+        LEAVES,
+        PINE_LEAVES,
+        BIRCH_LEAVES,
+        CACTUS,
+        MOSS_BLOCK,
+        PUMPKIN,
+    ],
+    [
+        COAL_ORE,
+        IRON_ORE,
+        GOLD_ORE,
+        DIAMOND_ORE,
+        EMERALD_ORE,
+        LAPIS_ORE,
+        COAL_BLOCK,
+        IRON_BLOCK,
+        GOLD_BLOCK,
+    ],
+    [
+        DIAMOND_BLOCK,
+        EMERALD_BLOCK,
+        LAPIS_BLOCK,
+        GLOWSTONE,
+        SEA_LANTERN,
+        OBSIDIAN,
+        ICE,
+        SNOW,
+        GLASS,
+    ],
+    [
+        PLANKS,
+        SPRUCE_PLANKS,
+        BIRCH_PLANKS,
+        BRICK,
+        STONE_BRICKS,
+        MOSSY_COBBLE,
+        MOSSY_STONE_BRICKS,
+        CRACKED_STONE_BRICKS,
+        CHISELED_STONE_BRICKS,
+    ],
+    [
+        SANDSTONE,
+        RED_SANDSTONE,
+        TERRACOTTA,
+        BOOKSHELF,
+        CRAFTING_TABLE,
+        FURNACE,
+        WHITE_WOOL,
+        RED_WOOL,
+        BLUE_WOOL,
+    ],
+    [
+        JUNGLE_LOG,
+        JUNGLE_LEAVES,
+        ACACIA_LOG,
+        ACACIA_LEAVES,
+        DARK_OAK_LOG,
+        DARK_OAK_LEAVES,
+        SHORT_GRASS,
+        FERN,
+        DEAD_BUSH,
+    ],
+    [
+        POPPY,
+        DANDELION,
+        CORNFLOWER,
+        OXEYE_DAISY,
+        RED_MUSHROOM,
+        BROWN_MUSHROOM,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+    ],
+];
+
+pub const PAGE_NAMES: [&str; PALETTE_PAGES] = [
+    "地表", "植被", "矿石", "晶体", "建筑", "装饰", "林木", "花草",
+];
+
+#[inline]
+pub fn def(id: u8) -> &'static BlockDef {
+    DEFS.get(id as usize).unwrap_or(&DEFS[0])
+}
+
+#[inline]
+pub fn is_solid(id: u8) -> bool {
+    id < BLOCK_COUNT && id != AIR && id != WATER && !is_environment_plant(id)
+}
+
+#[inline]
+pub fn blocks_light(id: u8) -> bool {
+    id < BLOCK_COUNT && !is_environment_plant(id) && !matches!(id, AIR | GLASS | WATER | ICE)
+}
+
+#[inline]
+pub fn emissive(id: u8) -> f32 {
+    def(id).emissive
+}
+
+#[inline]
+pub fn is_targetable(id: u8) -> bool {
+    id != AIR && id != WATER
+}
+
+#[inline]
+pub fn is_valid_id(id: u8) -> bool {
+    id < BLOCK_COUNT
+}
+
+#[inline]
+pub fn palette_block(page: usize, slot: usize) -> Option<u8> {
+    HOTBARS
+        .get(page)?
+        .get(slot)
+        .copied()
+        .filter(|&id| id != EMPTY_SLOT)
+}
+
+#[inline]
+pub const fn palette_base(page: usize) -> usize {
+    (page / 2) * 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn definitions_are_consistent() {
+        assert_eq!(DEFS.len(), BLOCK_COUNT as usize);
+        for (i, item) in DEFS.iter().enumerate() {
+            assert_eq!(item.id as usize, i);
+            assert!(is_valid_id(item.id));
+        }
+        assert!(!is_solid(AIR));
+        assert!(!is_solid(WATER));
+        assert!(!is_targetable(WATER));
+        assert!(is_solid(GLASS));
+        assert!(!is_solid(SHORT_GRASS));
+        assert!(is_targetable(POPPY));
+        assert!(is_environment_plant(FERN));
+        assert!(!is_environment_plant(JUNGLE_LEAVES));
+        assert!(!blocks_light(DEAD_BUSH));
+        assert!(blocks_light(GLOWSTONE));
+        assert!(emissive(GLOWSTONE) > 0.5);
+        let mut seen = std::collections::HashSet::new();
+        let mut slots = 0usize;
+        for page in HOTBARS {
+            for id in page {
+                if id == EMPTY_SLOT {
+                    continue;
+                }
+                slots += 1;
+                assert!(is_targetable(id));
+                assert!(seen.insert(id), "duplicate palette block {id}");
+            }
+        }
+        assert_eq!(slots, seen.len());
+        assert_eq!(seen.len(), BLOCK_COUNT as usize - 3);
+        assert_eq!(PALETTE_PAGES, 8);
+        for block in [
+            JUNGLE_LOG,
+            JUNGLE_LEAVES,
+            ACACIA_LOG,
+            ACACIA_LEAVES,
+            DARK_OAK_LOG,
+            DARK_OAK_LEAVES,
+            SHORT_GRASS,
+            FERN,
+            POPPY,
+            DANDELION,
+            CORNFLOWER,
+            OXEYE_DAISY,
+            RED_MUSHROOM,
+            BROWN_MUSHROOM,
+            DEAD_BUSH,
+        ] {
+            assert!(
+                seen.contains(&block),
+                "new block {block} should be in palette"
+            );
+        }
+        assert_eq!(palette_block(7, 6), None);
+        assert_eq!(palette_block(6, 0), Some(JUNGLE_LOG));
+    }
+
+    #[test]
+    fn light_classes_match_block_rules() {
+        for id in 0..=255u8 {
+            let class = LIGHT_CLASSES[id as usize];
+            let expected = if matches!(
+                id,
+                LEAVES
+                    | PINE_LEAVES
+                    | BIRCH_LEAVES
+                    | JUNGLE_LEAVES
+                    | ACACIA_LEAVES
+                    | DARK_OAK_LEAVES
+            ) || is_environment_plant(id)
+            {
+                LIGHT_FOLIAGE
+            } else if blocks_light(id) {
+                LIGHT_OPAQUE
+            } else {
+                LIGHT_TRANSPARENT
+            };
+            assert_eq!(class, expected, "block id {id}");
+        }
+    }
+}

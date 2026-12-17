@@ -1,0 +1,9 @@
+/target/
+/dist/
+/legacy/
+/.octopus/
+*.ppm
+*.tmp
+__pycache__/
+*.pyc
+

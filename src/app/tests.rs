@@ -1,0 +1,957 @@
+use super::*;
+use crate::block::{BRICK, PLANKS};
+use crate::world::load_world;
+
+fn test_app() -> App {
+    let world = World::generate(100);
+    App::new(AppOptions {
+        world,
+        loaded_meta: None,
+        save_path: std::env::temp_dir().join("octopus-app-test.octo"),
+        no_save: true,
+        backup_pending: false,
+        start_in_play: false,
+        time_override: Some(16.8),
+        fps: 45,
+        threads: Some(2),
+        glyphs: GlyphMode::Octant,
+        settings: Settings::default(),
+        settings_path: Some(std::env::temp_dir().join(format!(
+            "octopus-app-test-settings-{}.json",
+            std::process::id()
+        ))),
+        startup_note: None,
+        initial_toast: None,
+    })
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    }
+}
+
+#[test]
+fn hud_toggle_keeps_warning_messages_and_resets_on_input() {
+    let mut app = test_app();
+    app.enter_playing();
+    app.hud_idle = 5.0;
+    let key = KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE);
+    let text = |app: &mut App| {
+        app.render_to_canvas(80, 24)
+            .cells
+            .iter()
+            .map(|c| c.ch)
+            .collect::<String>()
+    };
+    assert!(text(&mut app).contains("1/8"));
+    app.handle_key(key);
+    assert!(app.hud_hidden);
+    assert_eq!(app.hud_idle, 0.0);
+    assert!(!text(&mut app).contains("1/8"));
+    app.toast("warning", ToastTone::Warn);
+    assert!(text(&mut app).contains("warning"));
+    app.handle_key(key);
+    assert!(text(&mut app).contains("1/8"));
+}
+
+#[test]
+fn free_mouse_look_turns_without_buttons_and_has_edge_fallback() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    app.viewport_cols = 120;
+    app.viewport_rows = 36;
+    let yaw0 = app.player.yaw;
+    let pitch0 = app.player.pitch;
+
+    app.handle_mouse(mouse(MouseEventKind::Moved, 60, 18));
+    assert_eq!(
+        app.player.yaw, yaw0,
+        "first movement only anchors the pointer"
+    );
+    app.handle_mouse(mouse(MouseEventKind::Moved, 64, 16));
+    assert!((app.player.yaw - (yaw0 + 4.0 * 0.0105)).abs() < 1e-5);
+    assert!((app.player.pitch - (pitch0 + 2.0 * 0.020)).abs() < 1e-5);
+
+    let yaw_before_drag = app.player.yaw;
+    let placed_before = app.placed;
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Right), 60, 18));
+    app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Right), 63, 18));
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Right), 63, 18));
+    assert!((app.player.yaw - (yaw_before_drag + 3.0 * 0.0105)).abs() < 1e-5);
+    assert_eq!(app.placed, placed_before, "a drag must not place a block");
+
+    // Without Win32 recentering (as in tests/non-Windows), reaching an edge steers continuously.
+    app.handle_mouse(mouse(MouseEventKind::Moved, 119, 18));
+    assert_eq!(app.edge_steer, Some((1.0, 0.0)));
+    let yaw_at_edge = app.player.yaw;
+    app.update(0.05);
+    assert!(app.player.yaw > yaw_at_edge);
+    app.handle_mouse(mouse(MouseEventKind::Moved, 60, 18));
+    assert!(app.edge_steer.is_none());
+
+    // Echoes around the viewport centre shortly after a pointer recenter are ignored.
+    app.last_mouse = None;
+    app.recenter_guard_until = Some(Instant::now() + Duration::from_secs(2));
+    let guarded_yaw = app.player.yaw;
+    app.handle_mouse(mouse(MouseEventKind::Moved, 60, 18));
+    app.handle_mouse(mouse(MouseEventKind::Moved, 62, 19));
+    assert_eq!(app.player.yaw, guarded_yaw);
+}
+
+#[test]
+fn mouse_look_toggle_and_click_edit_stay_separate() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    assert!(app.free_look);
+    let signal = app.handle_key(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT));
+    assert_eq!(signal, AppSignal::Continue);
+    assert!(!app.free_look);
+    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(app.free_look);
+
+    app.last_mouse = Some((40, 10));
+    let yaw_before = app.player.yaw;
+    app.handle_mouse(mouse(MouseEventKind::Moved, 43, 10));
+    assert!(app.player.yaw > yaw_before);
+
+    app.viewport_cols = 120;
+    app.viewport_rows = 36;
+    app.last_mouse = None;
+    app.mouse_drag = Some(MouseDrag {
+        button: MouseButton::Left,
+        last_x: 50,
+        last_y: 15,
+        accum_x: 0,
+        accum_y: 0,
+        dragged: false,
+    });
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 50, 15));
+    assert!(app.mouse_drag.is_none());
+}
+
+#[test]
+fn menu_flow_preserves_pause_selection_through_help() {
+    let mut app = test_app();
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        AppSignal::Continue
+    );
+    assert_eq!(app.mode, Mode::Playing);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Paused);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.pause_selection, 2);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        app.mode,
+        Mode::Help {
+            from: HelpFrom::Paused
+        }
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Paused);
+    assert_eq!(app.pause_selection, 2);
+}
+
+#[test]
+fn f2_toggles_sound_in_any_mode_and_restores_the_global_switch() {
+    let mut app = test_app();
+    let initial = app.sound_on;
+    let signal = app.handle_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE));
+    assert_eq!(signal, AppSignal::Continue);
+    assert_eq!(app.sound_on, !initial);
+    assert_eq!(audio::enabled(), !initial);
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|toast| toast.text.contains("音效")));
+    app.set_snapshot_view("command");
+    let signal = app.handle_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE));
+    assert_eq!(signal, AppSignal::Continue);
+    assert_eq!(app.sound_on, initial);
+    assert_eq!(audio::enabled(), initial);
+}
+
+#[test]
+fn creating_new_world_saves_and_backs_up_current_progress() {
+    let mut directory = std::env::temp_dir();
+    directory.push(format!("octopus-app-backup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let save_path = directory.join("world.octo");
+    let world = World::generate(100);
+    let mut app = App::new(AppOptions {
+        world,
+        loaded_meta: None,
+        save_path: save_path.clone(),
+        no_save: false,
+        backup_pending: false,
+        start_in_play: true,
+        time_override: Some(16.8),
+        fps: 45,
+        threads: Some(2),
+        glyphs: GlyphMode::Braille,
+        settings: Settings::default(),
+        settings_path: None,
+        startup_note: None,
+        initial_toast: None,
+    });
+    app.world.set(80, 50, 80, PLANKS);
+    app.mined = 3;
+    assert!(app.save_current(false));
+    app.world.set(81, 50, 80, BRICK);
+    app.dirty = true;
+    app.generate_new_world(42, ConfirmFrom::Paused);
+
+    assert_eq!(app.seed(), 42);
+    assert_eq!(app.mode, Mode::Playing);
+    let backup = backup_path(&save_path);
+    let (old_world, old_meta) = load_world(&backup).unwrap();
+    assert_eq!(old_world.seed, 100);
+    assert_eq!(old_world.get(81, 50, 80), BRICK);
+    assert_eq!(old_meta.mined, 3);
+    let (new_world, _) = load_world(&save_path).unwrap();
+    assert_eq!(new_world.seed, 42);
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn replacing_an_older_save_keeps_a_backup_copy() {
+    let mut directory = std::env::temp_dir();
+    directory.push(format!("octopus-app-pending-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let save_path = directory.join("world.octo");
+    fs::write(&save_path, b"old-save-bytes").unwrap();
+    let app_world = World::generate(100);
+    let mut app = App::new(AppOptions {
+        world: app_world,
+        loaded_meta: None,
+        save_path: save_path.clone(),
+        no_save: false,
+        backup_pending: true,
+        start_in_play: true,
+        time_override: Some(16.8),
+        fps: 45,
+        threads: Some(2),
+        glyphs: GlyphMode::Braille,
+        settings: Settings::default(),
+        settings_path: None,
+        startup_note: None,
+        initial_toast: None,
+    });
+    assert!(app.save_current(true));
+    let backup = backup_path(&save_path);
+    assert_eq!(fs::read(&backup).unwrap(), b"old-save-bytes");
+    assert_eq!(load_world(&save_path).unwrap().0.seed, 100);
+    let _ = fs::remove_dir_all(&directory);
+}
+
+fn click_at(app: &mut App, column: u16, row: u16) -> AppSignal {
+    let down = app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, row));
+    if down != AppSignal::Continue {
+        return down;
+    }
+    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), column, row))
+}
+
+#[test]
+fn double_tap_space_toggles_flight_both_ways() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    let space = || KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+    app.handle_key(space());
+    app.handle_key(KeyEvent::new_with_kind(
+        KeyCode::Char(' '),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    ));
+    app.handle_key(space());
+    assert!(
+        app.player.flying,
+        "two quick Space taps should start flight"
+    );
+    app.handle_key(KeyEvent::new_with_kind(
+        KeyCode::Char(' '),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    ));
+
+    app.handle_key(space());
+    app.handle_key(KeyEvent::new_with_kind(
+        KeyCode::Char(' '),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    ));
+    app.handle_key(space());
+    assert!(
+        !app.player.flying,
+        "a second double tap should leave flight mode"
+    );
+}
+
+#[test]
+fn holding_space_does_not_retrigger_double_tap_flight() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    let press = || KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+    let release = || {
+        KeyEvent::new_with_kind(
+            KeyCode::Char(' '),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        )
+    };
+    app.handle_key(press());
+    app.handle_key(release());
+    app.handle_key(press());
+    assert!(app.player.flying);
+
+    // Windows reports held-key auto-repeat as extra Press events.
+    for _ in 0..40 {
+        app.handle_key(press());
+    }
+    assert!(app.player.flying, "holding Space must stay in flight");
+    app.handle_key(release());
+    app.handle_key(press());
+    app.handle_key(release());
+    app.handle_key(press());
+    assert!(!app.player.flying);
+}
+
+#[test]
+fn physical_shift_state_overrides_stale_terminal_modifiers() {
+    assert!(resolve_shift(Some(true), KeyModifiers::NONE));
+    assert!(!resolve_shift(Some(false), KeyModifiers::SHIFT));
+    assert!(resolve_shift(None, KeyModifiers::SHIFT));
+    assert!(!resolve_shift(None, KeyModifiers::NONE));
+}
+
+#[test]
+fn releasing_a_modified_movement_key_clears_shift_input() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    app.player.flying = true;
+    app.player.pos = Vec3::new(128.5, 80.0, 128.5);
+    app.player.vel = Vec3::ZERO;
+    app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::SHIFT));
+    app.update(0.05);
+    assert!(app.player.vel.y < 0.0, "Shift must descend while flying");
+    app.handle_key(KeyEvent::new_with_kind(
+        KeyCode::Char('w'),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    ));
+    assert!(!app.modifiers.contains(KeyModifiers::SHIFT));
+    let descending_speed = app.player.vel.y;
+    app.update(0.05);
+    assert!(app.player.vel.y > descending_speed);
+}
+
+fn aim_at_edit_blocks(app: &mut App, blocks: &[(i32, i32, i32)]) {
+    app.player.flying = true;
+    app.player.pos = Vec3::new(80.5, 55.0, 83.5);
+    app.player.vel = Vec3::ZERO;
+    app.player.yaw = 0.0;
+    app.player.pitch = 0.0;
+    for y in 54..60 {
+        for z in 75..85 {
+            for x in 79..82 {
+                app.world.set(x, y, z, crate::block::AIR);
+            }
+        }
+    }
+    for &(x, y, z) in blocks {
+        app.world.set(x, y, z, BRICK);
+    }
+    app.refresh_target();
+}
+
+fn tick_edit(app: &mut App, ticks: usize) {
+    for _ in 0..ticks {
+        app.update(0.07);
+    }
+}
+
+#[test]
+fn holding_left_mouse_breaks_blocks_continuously() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    let blocks = [(80, 56, 80), (80, 56, 79), (80, 56, 78)];
+    aim_at_edit_blocks(&mut app, &blocks);
+    assert_eq!(app.target.map(|hit| hit.block), Some(BRICK));
+    let mined = app.mined;
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Left));
+    assert_eq!(app.mined, mined + 1, "first break happens on press");
+    tick_edit(&mut app, 3);
+    assert_eq!(app.mined, mined + 2);
+    tick_edit(&mut app, 3);
+    assert_eq!(app.mined, mined + 3);
+    for &(x, y, z) in &blocks {
+        assert_eq!(app.world.get(x, y, z), crate::block::AIR);
+    }
+    app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Left));
+    tick_edit(&mut app, 5);
+    assert_eq!(app.mined, mined + 3, "release stops continuous breaking");
+}
+
+#[test]
+fn holding_right_mouse_places_blocks_continuously() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    aim_at_edit_blocks(&mut app, &[(80, 56, 78)]);
+    assert_eq!(app.target.map(|hit| hit.block), Some(BRICK));
+    let placed = app.placed;
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Right));
+    assert_eq!(app.placed, placed + 1, "first block places on press");
+    tick_edit(&mut app, 3);
+    assert_eq!(app.placed, placed + 2);
+    tick_edit(&mut app, 3);
+    assert_eq!(app.placed, placed + 3);
+    let block = HOTBARS[0][0];
+    assert_eq!(app.world.get(80, 56, 79), block);
+    assert_eq!(app.world.get(80, 56, 80), block);
+    assert_eq!(app.world.get(80, 56, 81), block);
+    app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Right));
+    tick_edit(&mut app, 5);
+    assert_eq!(app.placed, placed + 3, "release stops continuous placing");
+}
+
+#[test]
+fn command_input_handles_chinese_ime_text_and_executes() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    assert!(matches!(&app.mode, Mode::Command { input, .. } if input == "/"));
+
+    for ch in ['时', '间', ' ', '黄'] {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Command { .. }));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    for ch in ['黄', '昏'] {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let Mode::Command {
+        input,
+        cursor_chars,
+        ..
+    } = app.mode.clone()
+    else {
+        panic!("command mode should stay open");
+    };
+    assert_eq!(input, "/时间 黄昏");
+    assert_eq!(cursor_chars, input.chars().count());
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Playing);
+    assert!((app.hour - 18.0).abs() < 1e-4);
+
+    // Full-width ASCII arguments are normalized before parsing.
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    app.handle_paste("time set ６");
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Playing);
+    assert!((app.hour - 6.0).abs() < 1e-4);
+
+    // Paste/full-width input is normalized by the command parser and keeps CJK intact.
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    app.handle_paste("give 草方块");
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Playing);
+    assert_eq!(app.page, 0);
+    assert_eq!(app.slot, 0);
+    assert_eq!(HOTBARS[0][0], crate::block::GRASS);
+
+    // Invalid commands keep the input open with inline feedback; Esc cancels.
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    app.handle_paste("unknown-command");
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        matches!(&app.mode, Mode::Command { feedback: Some(message), .. } if !message.is_empty())
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Playing);
+}
+
+#[test]
+fn inventory_opens_with_e_and_mouse_click_selects_block() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    app.viewport_cols = 120;
+    app.viewport_rows = 36;
+    app.update(0.01);
+    assert!(app.cursor_hidden, "gameplay hides the pointer cursor");
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    assert!(matches!(app.mode, Mode::Inventory { .. }));
+    app.update(0.01);
+    assert!(!app.cursor_hidden, "inventory releases the pointer cursor");
+    let rects = overlays::inventory_slot_rects(120, 36);
+    let target = rects[12];
+    click_at(
+        &mut app,
+        (target.x + target.w / 2) as u16,
+        (target.y + target.h / 2) as u16,
+    );
+    assert_eq!(app.mode, Mode::Playing);
+    assert_eq!((app.page, app.slot), (1, 3));
+}
+
+#[test]
+fn inventory_tab_switches_page_pairs_and_selects_later_pages() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    app.page = 2;
+    app.slot = 4;
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 4);
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.page, 4);
+    assert!(matches!(app.mode, Mode::Inventory { .. }));
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.page, 6);
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.page, 0);
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.page, 2);
+    app.inventory_cursor = 9 + 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Playing);
+    assert_eq!((app.page, app.slot), (3, 2));
+    assert_eq!(HOTBARS[3][2], crate::block::LAPIS_BLOCK);
+}
+
+#[test]
+fn inventory_mouse_wheel_scrolls_page_pairs() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(app.page, 2);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(app.page, 4);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(app.page, 6);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(app.page, 0, "scrolling forwards wraps to the first pair");
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
+    assert_eq!(app.page, 6, "scrolling backwards wraps to the last pair");
+    app.inventory_cursor = 9 + 5;
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(app.page, 1);
+    assert_eq!(app.inventory_cursor, 9 + 5);
+}
+
+#[test]
+fn mouse_can_click_title_help_and_pause_menus() {
+    let mut app = test_app();
+    app.viewport_cols = 120;
+    app.viewport_rows = 45;
+    app.update(0.01);
+    assert!(!app.cursor_hidden);
+    let title = screens::title_layout(120, 45, !app.title_note.is_empty());
+    let help_item = title.item_rect(3);
+    click_at(
+        &mut app,
+        (help_item.x + help_item.w / 2) as u16,
+        help_item.y as u16,
+    );
+    assert_eq!(
+        app.mode,
+        Mode::Help {
+            from: HelpFrom::Title
+        }
+    );
+    let close = screens::help_footer_rect(120, 45, "返回标题");
+    click_at(&mut app, (close.x + close.w / 2) as u16, close.y as u16);
+    assert_eq!(app.mode, Mode::Title);
+    let play_item = title.item_rect(0);
+    click_at(
+        &mut app,
+        (play_item.x + play_item.w / 2) as u16,
+        play_item.y as u16,
+    );
+    assert_eq!(app.mode, Mode::Playing);
+    app.update(0.01);
+    assert!(app.cursor_hidden);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Paused);
+    app.update(0.01);
+    assert!(!app.cursor_hidden);
+    let pause = screens::pause_layout(120, 45);
+    let quit = pause.item_rect(6);
+    let signal = click_at(&mut app, (quit.x + quit.w / 2) as u16, quit.y as u16);
+    assert_eq!(signal, AppSignal::Quit);
+}
+
+#[test]
+fn save_failure_keeps_session_until_retry_or_explicit_discard() {
+    let mut app = test_app();
+    let directory = std::env::temp_dir().join(format!("octopus-exit-{}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    app.save_path = directory.clone();
+    app.no_save = false;
+    app.enter_playing();
+    app.dirty = true;
+    app.auto_save_clock = AUTOSAVE_INTERVAL;
+    app.update(0.01);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.save_in_flight.is_some() && Instant::now() < deadline {
+        app.update(0.01);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        app.save_in_flight.is_none(),
+        "background save should finish"
+    );
+    assert!(app.dirty);
+    assert!(app.toast.as_ref().unwrap().text.contains("自动保存失败"));
+    let discard = KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE);
+    app.open_paused();
+    assert_eq!(app.handle_key(discard), AppSignal::Continue);
+    assert_eq!(app.activate_pause_item(6), AppSignal::Continue);
+    assert_eq!(app.mode, Mode::Paused);
+    assert!(app.save_status.as_ref().unwrap().contains("F10"));
+    assert_eq!(app.handle_key(discard), AppSignal::Quit);
+    app.save_path = directory.join("retry.octo");
+    let quit = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(app.handle_key(quit), AppSignal::Quit);
+    assert_eq!(load_world(&app.save_path).unwrap().0.seed, app.seed);
+    fs::remove_file(&app.save_path).unwrap();
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn pause_menu_returns_to_title_and_resumes_current_world() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    app.world.set(20, 40, 20, BRICK);
+    app.hour = 19.25;
+    app.mined = 7;
+    let pos = app.player.pos;
+    app.open_paused();
+    app.pause_selection = 5;
+    assert_eq!(
+        app.activate_pause_item(5),
+        AppSignal::Continue,
+        "返回标题 keeps the session alive"
+    );
+    assert_eq!(app.mode, Mode::Title);
+    assert!(app.can_continue);
+    assert_eq!(app.title_selection, 0);
+    assert!(app.title_note.contains("当前旅程"));
+    app.update(0.08);
+    assert!(app.title_hour > 19.25);
+    assert_eq!(app.hour, 19.25);
+    assert!(!app.has_played);
+    assert_eq!(app.activate_title_item(0), AppSignal::Continue);
+    assert_eq!(app.mode, Mode::Playing);
+    assert_eq!(app.world.get(20, 40, 20), BRICK);
+    assert_eq!(app.hour, 19.25);
+    assert_eq!(app.mined, 7);
+    assert_eq!(app.player.pos, pos);
+}
+
+#[test]
+fn pause_menu_return_to_title_saves_and_stays_paused_on_failure() {
+    let mut directory = std::env::temp_dir();
+    directory.push(format!("octopus-app-return-title-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let save_path = directory.join("world.octo");
+    let mut app = App::new(AppOptions {
+        world: World::generate(100),
+        loaded_meta: None,
+        save_path: save_path.clone(),
+        no_save: false,
+        backup_pending: false,
+        start_in_play: true,
+        time_override: Some(16.8),
+        fps: 45,
+        threads: Some(2),
+        glyphs: GlyphMode::Octant,
+        settings: Settings::default(),
+        settings_path: None,
+        startup_note: None,
+        initial_toast: None,
+    });
+    app.world.set(80, 50, 80, PLANKS);
+    app.hour = 20.5;
+    app.mined = 3;
+    app.open_paused();
+    app.pause_selection = 5;
+    assert_eq!(app.activate_pause_item(5), AppSignal::Continue);
+    assert_eq!(app.mode, Mode::Title);
+    assert!(app.title_note.contains("已保存"));
+    let (saved, meta) = load_world(&save_path).unwrap();
+    assert_eq!(saved.get(80, 50, 80), PLANKS);
+    assert_eq!(meta.hour, 20.5);
+    assert_eq!(meta.mined, 3);
+
+    fs::remove_file(&save_path).unwrap();
+    fs::create_dir_all(&save_path).unwrap();
+    assert_eq!(app.request_quit(), AppSignal::Quit);
+    assert_eq!(app.activate_title_item(0), AppSignal::Continue);
+    app.open_paused();
+    app.pause_selection = 5;
+    assert_eq!(app.activate_pause_item(5), AppSignal::Continue);
+    assert_eq!(app.mode, Mode::Paused);
+    assert_eq!(app.pause_selection, 5);
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|toast| toast.text.contains("保存失败")));
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn pointer_overlay_motion_rotates_and_wheel_changes_slot() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    let yaw = app.player.yaw;
+    let pitch = app.player.pitch;
+    app.handle_pointer_event(pointer::PointerEvent::Motion { dx: 40, dy: -20 });
+    assert!((app.player.yaw - (yaw + 40.0 * 0.0019)).abs() < 1e-5);
+    assert!((app.player.pitch - (pitch + 20.0 * 0.0025)).abs() < 1e-5);
+
+    app.slot = 0;
+    app.handle_pointer_event(pointer::PointerEvent::WheelDown);
+    assert_eq!(app.slot, 1);
+    app.handle_pointer_event(pointer::PointerEvent::WheelUp);
+    assert_eq!(app.slot, 0);
+
+    // A drag is a camera gesture, not an accidental break/place click.
+    let mined = app.mined;
+    let placed = app.placed;
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Left));
+    app.handle_pointer_event(pointer::PointerEvent::Motion { dx: 3, dy: 0 });
+    app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Left));
+    assert_eq!((app.mined, app.placed), (mined, placed));
+}
+
+#[test]
+fn seed_backup_failure_keeps_active_world_accessible() {
+    let mut app = test_app();
+    let dir = std::env::temp_dir().join(format!("octopus-seed-failure-{}", std::process::id()));
+    app.save_path = dir.join("world.octo");
+    let backup = backup_path(&app.save_path);
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(&backup).unwrap();
+    app.no_save = false;
+    app.enter_playing();
+    assert!(app.apply_command(CommandAction::NewWorld(42)).is_ok());
+    assert_eq!(app.mode, Mode::Paused);
+    assert_eq!(app.seed, 100);
+    assert!(app.toast.as_ref().unwrap().text.contains("备份旧存档失败"));
+    fs::remove_file(&app.save_path).unwrap();
+    fs::remove_dir(backup).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn settings_panel_and_commands_persist_and_apply() {
+    let mut app = test_app();
+    let dir = std::env::temp_dir().join(format!("octopus-settings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    app.settings_path = dir.join("settings.json");
+    app.settings.volume = 60;
+    app.set_snapshot_view("play");
+
+    app.open_paused();
+    assert_eq!(app.activate_pause_item(3), AppSignal::Continue);
+    assert_eq!(
+        app.mode,
+        Mode::Settings {
+            from: SettingsFrom::Paused
+        }
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.settings.view_distance, 112.0);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.settings.render_quality, RenderQuality::Low);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let sound_before = app.sound_on;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.sound_on, !sound_before);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.settings.volume, 65);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.settings.texture_pack, "none");
+    assert!(app
+        .settings_status
+        .as_deref()
+        .is_some_and(|status| status.contains("下次启动")));
+    let saved = Settings::load_from(&app.settings_path).unwrap();
+    assert_eq!(saved.view_distance, 112.0);
+    assert_eq!(saved.render_quality, RenderQuality::Low);
+    assert_eq!(saved.sound_enabled, !sound_before);
+    assert_eq!(saved.volume, 65);
+    assert_eq!(saved.texture_pack, "none");
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Paused);
+    assert_eq!(app.activate_pause_item(5), AppSignal::Continue);
+    assert_eq!(app.mode, Mode::Title);
+    assert_eq!(app.activate_title_item(2), AppSignal::Continue);
+    assert_eq!(
+        app.mode,
+        Mode::Settings {
+            from: SettingsFrom::Title
+        }
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Title);
+
+    app.set_snapshot_view("play");
+    assert!(app
+        .apply_command(CommandAction::SetViewDistance(120.0))
+        .is_ok());
+    assert!(app
+        .apply_command(CommandAction::SetRenderQuality(RenderQuality::Medium))
+        .is_ok());
+    assert!(app.apply_command(CommandAction::SetVolume(35)).is_ok());
+    assert!(app
+        .apply_command(CommandAction::SetTexturePack("auto".to_string()))
+        .is_ok());
+    assert_eq!(app.settings.view_distance, 120.0);
+    assert_eq!(app.settings.render_quality, RenderQuality::Medium);
+    assert_eq!(app.settings.volume, 35);
+    assert_eq!(app.settings.texture_pack, "auto");
+    assert!(app.apply_command(CommandAction::ResetSettings).is_ok());
+    assert_eq!(app.settings, Settings::default());
+    assert_eq!(
+        Settings::load_from(&app.settings_path).unwrap(),
+        Settings::default()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn seed_command_saves_current_progress_before_switching() {
+    let mut directory = std::env::temp_dir();
+    directory.push(format!("octopus-seed-command-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let save_path = directory.join("world.octo");
+    let mut app = App::new(AppOptions {
+        world: World::generate(100),
+        loaded_meta: None,
+        save_path: save_path.clone(),
+        no_save: false,
+        backup_pending: false,
+        start_in_play: true,
+        time_override: Some(16.8),
+        fps: 45,
+        threads: Some(2),
+        glyphs: GlyphMode::Octant,
+        settings: Settings::default(),
+        settings_path: None,
+        startup_note: None,
+        initial_toast: None,
+    });
+    app.world.set(40, 40, 40, BRICK);
+    app.dirty = true;
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    app.handle_paste("seed 2026");
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.seed, 2026);
+    let (saved, _) = load_world(&save_path).unwrap();
+    assert_eq!(saved.seed, 2026);
+    let (backup, _) = load_world(&backup_path(&save_path)).unwrap();
+    assert_eq!(backup.seed, 100);
+    assert_eq!(backup.get(40, 40, 40), BRICK);
+    let _ = fs::remove_dir_all(&directory);
+}
+
+fn wait_for_background_save(app: &mut App) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while (app.save_in_flight.is_some() || app.save_queued.is_some()) && Instant::now() < deadline {
+        app.update(0.01);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        app.save_in_flight.is_none() && app.save_queued.is_none(),
+        "background save should finish before the deadline"
+    );
+}
+
+#[test]
+fn background_autosave_uses_delta_after_first_full_snapshot() {
+    let directory = std::env::temp_dir().join(format!(
+        "octopus-app-background-save-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let save_path = directory.join("world.octo");
+    let mut app = App::new(AppOptions {
+        world: World::generate(100),
+        loaded_meta: None,
+        save_path: save_path.clone(),
+        no_save: false,
+        backup_pending: false,
+        start_in_play: true,
+        time_override: Some(16.8),
+        fps: 45,
+        threads: Some(2),
+        glyphs: GlyphMode::Braille,
+        settings: Settings::default(),
+        settings_path: None,
+        startup_note: None,
+        initial_toast: None,
+    });
+    app.world.set(80, 50, 80, PLANKS);
+    app.dirty = true;
+    app.auto_save_clock = AUTOSAVE_INTERVAL;
+    app.update(0.01);
+    assert!(
+        app.save_in_flight.is_some(),
+        "autosave must be handed to the background worker"
+    );
+    wait_for_background_save(&mut app);
+    let first = app.save_stats();
+    assert_eq!((first.full_saves, first.delta_saves), (1, 0));
+    assert!(!app.dirty);
+    assert_eq!(load_world(&save_path).unwrap().0.get(80, 50, 80), PLANKS);
+
+    app.world.set(81, 50, 80, BRICK);
+    app.dirty = true;
+    app.auto_save_clock = AUTOSAVE_INTERVAL;
+    app.update(0.01);
+    wait_for_background_save(&mut app);
+    let second = app.save_stats();
+    assert_eq!((second.full_saves, second.delta_saves), (1, 1));
+    let (saved, _) = load_world(&save_path).unwrap();
+    assert_eq!(saved.get(80, 50, 80), PLANKS);
+    assert_eq!(saved.get(81, 50, 80), BRICK);
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn modal_scenes_reuse_cached_background_and_refresh_periodically() {
+    let mut app = test_app();
+    app.set_snapshot_view("pause");
+    let _ = app.render_to_canvas(120, 36);
+    assert_eq!(app.modal_cache_hits(), 0);
+    let _ = app.render_to_canvas(120, 36);
+    assert_eq!(app.modal_cache_hits(), 1);
+    app.anim_time += MODAL_SCENE_REFRESH_SECS + 0.01;
+    let _ = app.render_to_canvas(120, 36);
+    assert_eq!(app.modal_cache_hits(), 1);
+    assert!(
+        app.preferred_frame_duration(Duration::from_millis(16))
+            >= Duration::from_millis(MODAL_FRAME_INTERVAL_MS)
+    );
+    app.set_snapshot_view("play");
+    assert_eq!(
+        app.preferred_frame_duration(Duration::from_millis(16)),
+        Duration::from_millis(16)
+    );
+}

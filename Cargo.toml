@@ -1,0 +1,20 @@
+[package]
+name = "octopus"
+version = "1.1.0"
+edition = "2021"
+description = "A real-time voxel sandbox rendered inside your terminal"
+
+[dependencies]
+crossterm = "0.29"
+png = "0.17"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+ttf-parser = "0.25"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+

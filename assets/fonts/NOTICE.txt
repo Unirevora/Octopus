@@ -1,0 +1,5 @@
+CascadiaMonoNF-Regular.ttf and CascadiaMonoNF-Bold.ttf are unmodified files
+from the official Cascadia Code 2407.24 release
+(https://github.com/microsoft/cascadia-code/releases/tag/v2407.24).
+Copyright (c) 2019 - Present, Microsoft Corporation.
+Distributed under the SIL Open Font License 1.1; see OFL.txt.
