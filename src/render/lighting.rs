@@ -322,6 +322,20 @@ pub(super) fn shadow_visibility(env: &TraceEnv, origin: Vec3, normal: Vec3) -> f
     sum / env.light_samples.len() as f32
 }
 
+// Thin crossed-plant planes receive light from either side; do not cull sun
+// samples using their camera-facing plane normal.
+pub(super) fn shadow_visibility_both_sides(env: &TraceEnv, origin: Vec3) -> f32 {
+    let light_origin = LightOrigin::new(origin);
+    let mut sum = 0.0;
+    for (i, &ray) in env.light_samples.iter().enumerate() {
+        sum += light_visibility(env.grids, &light_origin, &ray, 76.0);
+        if i == 3 && (sum == 0.0 || sum == 4.0) {
+            return sum * 0.25;
+        }
+    }
+    sum / env.light_samples.len() as f32
+}
+
 // Integrate forward scattering through the visible segment, testing sunlight at each sample.
 pub(super) fn shafts(env: &TraceEnv, origin: Vec3, dir: Vec3, distance: f32) -> Vec3 {
     let sky = env.sky;

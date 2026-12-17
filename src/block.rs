@@ -88,6 +88,9 @@ const fn build_light_classes() -> [u8; 256] {
     while index < 256 {
         let block = index as u8;
         if index < BLOCK_COUNT as usize {
+            // Environment plants are thin crossed planes, not full cubes:
+            // treating their cell as foliage would cast a full-block shadow
+            // onto the ground and shade every plant with its own cell.
             if matches!(
                 block,
                 LEAVES
@@ -96,11 +99,14 @@ const fn build_light_classes() -> [u8; 256] {
                     | JUNGLE_LEAVES
                     | ACACIA_LEAVES
                     | DARK_OAK_LEAVES
-            ) || is_environment_plant(block)
-            {
+            ) {
                 table[index] = LIGHT_FOLIAGE;
             } else if !matches!(block, AIR | GLASS | WATER | ICE) {
-                table[index] = LIGHT_OPAQUE;
+                table[index] = if is_environment_plant(block) {
+                    LIGHT_TRANSPARENT
+                } else {
+                    LIGHT_OPAQUE
+                };
             }
         }
         index += 1;
@@ -437,8 +443,7 @@ mod tests {
                     | JUNGLE_LEAVES
                     | ACACIA_LEAVES
                     | DARK_OAK_LEAVES
-            ) || is_environment_plant(id)
-            {
+            ) {
                 LIGHT_FOLIAGE
             } else if blocks_light(id) {
                 LIGHT_OPAQUE

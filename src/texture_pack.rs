@@ -51,7 +51,7 @@ impl TextureTile {
 
     fn tint_grayscale(mut self, tint: Vec3) -> Self {
         let mut chroma_sum = 0.0f32;
-        let mut max_chroma = 0.0f32;
+        let mut chromatic = 0.0f32;
         let mut count = 0.0f32;
         for texel in &self.texels {
             if texel.alpha <= 0.05 {
@@ -61,13 +61,17 @@ impl TextureTile {
             let low = texel.color.x.min(texel.color.y).min(texel.color.z);
             let chroma = high - low;
             chroma_sum += chroma;
-            max_chroma = max_chroma.max(chroma);
+            if chroma > 0.12 {
+                chromatic += 1.0;
+            }
             count += 1.0;
         }
         // Vanilla leaf textures are nearly grayscale but can carry slight
-        // warm/cool noise (jungle leaves especially); colored packs have much
-        // higher chroma and must keep their baked colors.
-        if count > 0.0 && chroma_sum / count < 0.085 && max_chroma < 0.24 {
+        // warm/cool noise and a few saturated accent pixels (jungle leaves has
+        // yellow-brown flecks). Judge the texture as a whole instead of
+        // rejecting it because of those few pixels; truly colored packs have a
+        // much higher average chroma and keep their baked colors.
+        if count > 0.0 && chroma_sum / count < 0.085 && chromatic / count < 0.20 {
             for texel in &mut self.texels {
                 if texel.alpha <= 0.05 {
                     continue;
@@ -803,6 +807,8 @@ mod tests {
         write_png(&root.0.join("jungle_leaves.png"), 16, 16, |x, y| {
             if (x + y) % 5 == 0 {
                 [158, 154, 144, 0]
+            } else if x == 3 && y == 5 {
+                [222, 194, 95, 255]
             } else {
                 [158, 154, 144, 255]
             }
@@ -821,6 +827,9 @@ mod tests {
         let jungle = pack.sample(JUNGLE_LEAVES, SIDE, 1, 0).unwrap();
         assert!(jungle.color.y > jungle.color.x * 1.5);
         assert!(jungle.color.y > jungle.color.z * 1.8);
+        let jungle_accent = pack.sample(JUNGLE_LEAVES, SIDE, 3, 5).unwrap();
+        assert!(jungle_accent.color.y > jungle_accent.color.x * 1.5);
+        assert!(jungle_accent.color.y > jungle_accent.color.z * 1.8);
 
         let colored_root = TempDirectory::new("tint-colored");
         write_png(&colored_root.0.join("jungle_leaves.png"), 16, 16, |_, _| {
@@ -831,5 +840,19 @@ mod tests {
         assert!(close(colored_jungle.color.x, 30.0 / 255.0));
         assert!(close(colored_jungle.color.y, 180.0 / 255.0));
         assert!(close(colored_jungle.color.z, 60.0 / 255.0));
+
+        let mixed_root = TempDirectory::new("tint-mixed");
+        write_png(&mixed_root.0.join("jungle_leaves.png"), 16, 16, |x, y| {
+            if (x + y) % 4 == 0 {
+                [158, 154, 144, 255]
+            } else {
+                [30, 180, 60, 255]
+            }
+        });
+        let mixed_pack = TexturePack::load(&mixed_root.0).unwrap();
+        let mixed_jungle = mixed_pack.sample(JUNGLE_LEAVES, SIDE, 1, 0).unwrap();
+        assert!(close(mixed_jungle.color.x, 30.0 / 255.0));
+        assert!(close(mixed_jungle.color.y, 180.0 / 255.0));
+        assert!(close(mixed_jungle.color.z, 60.0 / 255.0));
     }
 }

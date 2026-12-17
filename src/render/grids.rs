@@ -445,5 +445,5 @@ pub(super) fn foliage(block: u8) -> bool {
     matches!(
         block,
         LEAVES | PINE_LEAVES | BIRCH_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES | DARK_OAK_LEAVES
-    ) || is_environment_plant(block)
+    )
 }

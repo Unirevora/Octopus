@@ -89,6 +89,79 @@ fn plant_selection_does_not_draw_a_cube_outline() {
 }
 
 #[test]
+fn plants_stay_light_transparent_and_shade_independently_of_view_side() {
+    assert_eq!(LIGHT_CLASSES[LEAVES as usize], LIGHT_FOLIAGE);
+    assert_eq!(LIGHT_CLASSES[POPPY as usize], LIGHT_TRANSPARENT);
+    assert_eq!(LIGHT_CLASSES[SHORT_GRASS as usize], LIGHT_TRANSPARENT);
+    assert_eq!(LIGHT_CLASSES[FERN as usize], LIGHT_TRANSPARENT);
+
+    let mut world = blank_world(9);
+    world.set(10, 10, 10, POPPY);
+    world.set(12, 10, 10, LEAVES);
+    world.set(20, 10, 20, DANDELION);
+    for x in 18..23 {
+        for z in 18..23 {
+            world.set(x, 14, z, STONE);
+        }
+    }
+    let mut grids = WorldGrids::new();
+    sync_test_grids(&mut grids, &world);
+
+    let down = LightRay::new(Vec3::new(0.0, -1.0, 0.0));
+    let open_plant = light_visibility(
+        &grids,
+        &LightOrigin::new(Vec3::new(10.5, 11.5, 10.5)),
+        &down,
+        4.0,
+    );
+    assert_eq!(
+        open_plant, 1.0,
+        "open-sky rays must pass through a plant cell"
+    );
+    let under_leaves = light_visibility(
+        &grids,
+        &LightOrigin::new(Vec3::new(12.5, 11.5, 10.5)),
+        &down,
+        4.0,
+    );
+    assert!((under_leaves - 0.43).abs() < 1e-5);
+
+    let sky = SkyState::new(12.0);
+    let clouds = Perlin::new(1);
+    let mut caches = RayCaches::new();
+    caches.begin_frame();
+    let env = TraceEnv {
+        world: &world,
+        grids: &grids,
+        sky: &sky,
+        clouds: &clouds,
+        caches: &caches,
+        time: 0.0,
+        camera_underwater: false,
+        reflection_distance: DEFAULT_REFLECT_MAX_DIST,
+        texels_per_unit: 0.06,
+        light_samples: light_disc(sky.key_dir, 0.0).map(LightRay::new),
+        sun_ray: LightRay::new(sky.sun_dir),
+        key_ray: LightRay::new(sky.key_dir),
+    };
+    let albedo = Vec3::new(0.35, 0.62, 0.24);
+    let normal = Vec3::new(1.0, 0.0, -1.0).normalized();
+    let open = shade_plant_surface(&env, albedo, Vec3::new(10.5, 10.6, 10.5), normal);
+    let flipped = shade_plant_surface(&env, albedo, Vec3::new(10.5, 10.6, 10.5), -normal);
+    assert_eq!(open.x.to_bits(), flipped.x.to_bits());
+    assert_eq!(open.y.to_bits(), flipped.y.to_bits());
+    assert_eq!(open.z.to_bits(), flipped.z.to_bits());
+    let shaded = shade_plant_surface(&env, albedo, Vec3::new(20.5, 10.6, 20.5), normal);
+    let luma = |c: Vec3| c.dot(Vec3::new(0.213, 0.715, 0.072));
+    assert!(
+        luma(open) > luma(shaded) * 1.15,
+        "open plant {:?} should be clearly brighter than roof-shaded {:?}",
+        open,
+        shaded
+    );
+}
+
+#[test]
 fn antialias_smooths_only_staircase_corners() {
     let mut pixels = [[0; 3]; 9];
     pixels[1] = [255; 3];
@@ -396,6 +469,9 @@ fn optimized_light_visibility_matches_reference_dda() {
                 for y in h + 1..h + 4 {
                     world.set(x, y, z, LEAVES);
                 }
+            }
+            if (x * 5 + z) % 19 == 0 {
+                world.set(x, h + 1, z, SHORT_GRASS);
             }
             if (x * 3 + z) % 17 == 0 {
                 world.set(x, h + 1, z, GLASS);

@@ -243,19 +243,7 @@ pub(super) fn trace_plant_planes(
         if texel.alpha < 0.5 {
             continue;
         }
-        let mut layer = shade_surface(
-            env,
-            block,
-            bx,
-            by,
-            bz,
-            normal,
-            face,
-            u,
-            v,
-            hit_pos,
-            texel.color,
-        );
+        let mut layer = shade_plant_surface(env, texel.color, hit_pos, normal);
         if !env.camera_underwater {
             let fog = env.sky.haze(hit_t, (origin.y + hit_pos.y) * 0.5);
             layer = layer.lerp(env.sky.fog_color(dir), fog);
@@ -263,6 +251,30 @@ pub(super) fn trace_plant_planes(
         return Some((layer, hit_t));
     }
     None
+}
+
+pub(super) fn shade_plant_surface(
+    env: &TraceEnv,
+    albedo: Vec3,
+    hit_pos: Vec3,
+    normal: Vec3,
+) -> Vec3 {
+    let tex_lin = to_linear(albedo);
+    let light_dir = env.sky.key_dir;
+    // Crossed planes are double-sided cutouts: keep sun response independent
+    // of which side the camera sees, with a gentle overhead bias so vertical
+    // grass and flowers still catch high sun.
+    let plane_facing = normal.dot(light_dir).abs();
+    let facing = (0.32 + 0.68 * light_dir.y.max(0.0)) * (0.55 + 0.45 * plane_facing);
+    let shadow_origin = hit_pos + light_dir * 0.02;
+    let direct = facing * shadow_visibility_both_sides(env, shadow_origin);
+    let fill = env.sky.ambient * 0.72;
+    let bounce = Vec3::new(0.095, 0.081, 0.050) * (env.sky.day * 0.55);
+    let light = fill + bounce + env.sky.key_color * direct;
+    let lit = tex_lin.mul_elem(light);
+    // Lift the toe before tone mapping without changing bright highlights.
+    let luma = lit.dot(Vec3::new(0.213, 0.715, 0.072));
+    lit * (1.0 + 0.8 / (1.0 + luma * 52.0)) + env.sky.ambient * 0.018
 }
 
 pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, depth: u8) -> Vec3 {
