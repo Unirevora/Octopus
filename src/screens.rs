@@ -1233,28 +1233,69 @@ fn vec_to_rgb(v: Vec3) -> Rgb {
     ]
 }
 
-// Project three textured faces onto a 10×12 pixel isometric silhouette.
-fn cube_icon(block: u8, background: Rgb) -> [[Rgb; 10]; 12] {
-    std::array::from_fn(|row| {
-        std::array::from_fn(|col| {
-            let x = (col as f32 - 4.5) / 5.0;
-            let y = row as f32 + 0.5;
-            let ridge = 6.0 - x.abs() * 3.0;
-            if y < x.abs() * 3.0 || y > ridge + 6.0 {
-                return background;
+/// Projects three textured faces onto an isometric cube silhouette of the
+/// requested pixel size. UI callers render the result through 2×4 octants so
+/// every source pixel stays crisp at 1:1 or integer/near-integer scale.
+pub fn cube_pixels(block: u8, background: Rgb, width_px: usize, height_px: usize) -> Vec<Rgb> {
+    let width_px = width_px.max(2);
+    let height_px = height_px.max(3);
+    let width = width_px as f32;
+    let height = height_px as f32;
+    let half_w = width * 0.5;
+    let half_h = (width * 0.3).round().clamp(1.0, (height - 1.0) * 0.5);
+    let side_h = (height - 2.0 * half_h).max(1.0);
+    let slope = half_h / half_w;
+    let mut out = Vec::with_capacity(width_px * height_px);
+    for row in 0..height_px {
+        for col in 0..width_px {
+            let dx = col as f32 + 0.5 - half_w;
+            let dy = row as f32 + 0.5;
+            let ridge = 2.0 * half_h - dx.abs() * slope;
+            if dy < dx.abs() * slope || dy > ridge + side_h {
+                out.push(background);
+                continue;
             }
-            let (axis, u, v, shade) = if y < ridge {
-                (1, y / 6.0 + x * 0.5, y / 6.0 - x * 0.5, 1.15)
-            } else if x < 0.0 {
-                (2, 1.0 + x, 1.0 - (y - ridge) / 6.0, 0.98)
+            let (axis, u, v, shade) = if dy < ridge {
+                let t = dy / (2.0 * half_h);
+                (1, t + dx / width, t - dx / width, 1.15)
+            } else if dx < 0.0 {
+                (2, 1.0 + dx / half_w, 1.0 - (dy - ridge) / side_h, 0.98)
             } else {
-                (0, x, 1.0 - (y - ridge) / 6.0, 0.69)
+                (0, dx / half_w, 1.0 - (dy - ridge) / side_h, 0.69)
             };
             let face = texture::FaceInfo { axis, neg: false };
             let t = texture::sample(block, face, u, v, 0, 0, 0);
-            vec_to_rgb(t.color * shade)
-        })
-    })
+            out.push(vec_to_rgb(t.color * shade));
+        }
+    }
+    out
+}
+
+/// Crisp front-face sprite for non-cube blocks (grass, ferns, flowers,
+/// mushrooms and dead bushes), cut out against `background`.
+pub fn plant_pixels(block: u8, background: Rgb, width_px: usize, height_px: usize) -> Vec<Rgb> {
+    let width_px = width_px.max(1);
+    let height_px = height_px.max(1);
+    let face = texture::FaceInfo {
+        axis: 2,
+        neg: false,
+    };
+    let mut out = Vec::with_capacity(width_px * height_px);
+    for row in 0..height_px {
+        let ty = ((row * 16) / height_px).min(15);
+        for col in 0..width_px {
+            let tx = ((col * 16) / width_px).min(15);
+            let u = (tx as f32 + 0.5) / 16.0;
+            let v = 1.0 - (ty as f32 + 0.5) / 16.0;
+            let texel = texture::sample(block, face, u, v, 0, 0, 0);
+            out.push(if texel.alpha >= 0.5 {
+                vec_to_rgb(texel.color)
+            } else {
+                background
+            });
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -1284,7 +1325,7 @@ fn draw_cube(canvas: &mut Canvas, x: i32, y: i32, block: u8, bg: Rgb, octant: bo
         if let Some(&glyphs) = cache.get(&key) {
             return glyphs;
         }
-        let tile = cube_icon(block, bg);
+        let tile = cube_pixels(block, bg, 10, 12);
         let mut glyphs = std::array::from_fn(|_| CachedGlyph {
             ch: ' ',
             fg: bg,
@@ -1292,7 +1333,7 @@ fn draw_cube(canvas: &mut Canvas, x: i32, y: i32, block: u8, bg: Rgb, octant: bo
         });
         for row in 0..3 {
             for col in 0..5 {
-                let cell = std::array::from_fn(|i| tile[row * 4 + i / 2][col * 2 + i % 2]);
+                let cell = std::array::from_fn(|i| tile[(row * 4 + i / 2) * 10 + col * 2 + i % 2]);
                 glyphs[row * 5 + col] = if octant {
                     let (ch, fg, bg) = best_octant(cell);
                     CachedGlyph { ch, fg, bg }
@@ -1609,7 +1650,7 @@ const HELP_ROWS: [(&str, &str); 9] = [
     ("跳跃 / 上浮", "Space"),
     ("采掘 / 放置", "鼠标左 / 右键（可按住）  ·  F / R"),
     ("选择方块", "1–9  ·  滚轮  ·  Tab 切换页"),
-    ("物品栏 / 指令", "E 物品栏  ·  / 指令  ·  /help 全部指令"),
+    ("物品栏 / 指令", "E 物品栏（Tab 切标签）  ·  / 指令"),
     ("时间 / 保存", "N 快进  ·  T 冻结  ·  F5 保存"),
     ("菜单 / 设置", "Esc 暂停  ·  O 设置  ·  F2 音效  ·  F3 界面"),
 ];

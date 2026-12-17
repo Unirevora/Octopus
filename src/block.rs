@@ -363,11 +363,6 @@ pub fn palette_block(page: usize, slot: usize) -> Option<u8> {
         .filter(|&id| id != EMPTY_SLOT)
 }
 
-#[inline]
-pub const fn palette_base(page: usize) -> usize {
-    (page / 2) * 2
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

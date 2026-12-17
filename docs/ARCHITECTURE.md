@@ -67,6 +67,6 @@
 
 - `cargo fmt --check`：全仓库格式检查。
 - `cargo clippy --all-targets -- -D warnings`：静态检查门禁，清理冗余条件、冗余转换、参数过多等历史警告。
-- `cargo test --release`：179 项通过、2 项系统设备测试按设计忽略，覆盖世界生成、存档往返/损坏拒绝、后台增量保存、渲染逐位一致、指令、UI、JSONC 终端配置、材质包等；固定种子地形哈希与全纹理像素哈希用于防止重构回归。
+- `cargo test --release`：180 项通过、2 项系统设备测试按设计忽略，覆盖世界生成、存档往返/损坏拒绝、后台增量保存、渲染逐位一致、指令、UI、JSONC 终端配置、材质包等；固定种子地形哈希与全纹理像素哈希用于防止重构回归。
 - `.github/workflows/ci.yml`：Windows 运行格式、Clippy 与 release 测试；Linux 运行格式、编译与 Clippy 检查。
 - `dist/` 与 `legacy/` 保留在本地（已加入 `.gitignore`）；旧版可执行文件与源码快照见 `CHANGELOG.md`。

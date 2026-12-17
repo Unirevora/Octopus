@@ -491,18 +491,19 @@ fn inventory_opens_with_e_and_mouse_click_selects_block() {
     app.update(0.01);
     assert!(!app.cursor_hidden, "inventory releases the pointer cursor");
     let rects = overlays::inventory_slot_rects(120, 36);
-    let target = rects[12];
+    let target = rects[3];
     click_at(
         &mut app,
         (target.x + target.w / 2) as u16,
         (target.y + target.h / 2) as u16,
     );
     assert_eq!(app.mode, Mode::Playing);
-    assert_eq!((app.page, app.slot), (1, 3));
+    assert_eq!((app.page, app.slot), (0, 3));
+    assert_eq!(HOTBARS[0][3], crate::block::STONE);
 }
 
 #[test]
-fn inventory_tab_switches_page_pairs_and_selects_later_pages() {
+fn inventory_tabs_switch_categories_and_select_later_pages() {
     let mut app = test_app();
     app.set_snapshot_view("play");
     app.page = 2;
@@ -510,40 +511,91 @@ fn inventory_tab_switches_page_pairs_and_selects_later_pages() {
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     assert_eq!(app.inventory_cursor, 4);
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.page, 4);
+    assert_eq!(app.page, 3);
     assert!(matches!(app.mode, Mode::Inventory { .. }));
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.page, 6);
-    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.page, 0);
-    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.page, 4);
+    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+    assert_eq!(app.page, 3);
+    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
     assert_eq!(app.page, 2);
-    app.inventory_cursor = 9 + 2;
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.page, 3);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.page, 2);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 5);
+
+    // 花草页只有 6 个槽位，切换过去时会跳过末尾空槽。
+    app.inventory_cursor = 8;
+    for expected_page in 3..=7 {
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.page, expected_page);
+    }
+    assert_eq!(app.inventory_cursor, 5);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 0);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 5);
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.mode, Mode::Playing);
-    assert_eq!((app.page, app.slot), (3, 2));
-    assert_eq!(HOTBARS[3][2], crate::block::LAPIS_BLOCK);
+    assert_eq!((app.page, app.slot), (7, 5));
+    assert_eq!(HOTBARS[7][5], crate::block::BROWN_MUSHROOM);
 }
 
 #[test]
-fn inventory_mouse_wheel_scrolls_page_pairs() {
+fn inventory_mouse_wheel_switches_tabs() {
     let mut app = test_app();
     app.set_snapshot_view("play");
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.page, 2);
-    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.page, 4);
-    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.page, 6);
-    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.page, 0, "scrolling forwards wraps to the first pair");
-    app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
-    assert_eq!(app.page, 6, "scrolling backwards wraps to the last pair");
-    app.inventory_cursor = 9 + 5;
-    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
     assert_eq!(app.page, 1);
-    assert_eq!(app.inventory_cursor, 9 + 5);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(app.page, 2);
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
+    assert_eq!(app.page, 1);
+    app.page = 0;
+    app.inventory_cursor = 4;
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
+    assert_eq!(app.page, 7, "scrolling backwards wraps to the last tab");
+    assert_eq!(app.inventory_cursor, 4);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(app.page, 0);
+    assert_eq!(app.inventory_cursor, 4);
+}
+
+#[test]
+fn inventory_tabs_click_switch_pages_and_select_blocks() {
+    let mut app = test_app();
+    app.set_snapshot_view("play");
+    app.viewport_cols = 120;
+    app.viewport_rows = 36;
+    app.update(0.01);
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    let tabs = overlays::inventory_tab_rects(120, 36);
+    let hover_target = tabs[2];
+    app.handle_mouse(mouse(
+        MouseEventKind::Moved,
+        (hover_target.x + hover_target.w / 2) as u16,
+        (hover_target.y + 1) as u16,
+    ));
+    assert_eq!(app.inventory_hover_tab, Some(2));
+    app.handle_mouse(mouse(MouseEventKind::Moved, 1, 1));
+    assert_eq!(app.inventory_hover_tab, None);
+    let tab = tabs[3];
+    click_at(&mut app, (tab.x + tab.w / 2) as u16, (tab.y + 1) as u16);
+    assert_eq!(app.page, 3);
+    assert!(matches!(app.mode, Mode::Inventory { .. }));
+    let rects = overlays::inventory_slot_rects(120, 36);
+    let target = rects[2];
+    click_at(
+        &mut app,
+        (target.x + target.w / 2) as u16,
+        (target.y + target.h / 2) as u16,
+    );
+    assert_eq!(app.mode, Mode::Playing);
+    assert_eq!((app.page, app.slot), (3, 2));
+    assert_eq!(HOTBARS[3][2], crate::block::LAPIS_BLOCK);
 }
 
 #[test]

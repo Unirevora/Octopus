@@ -9,9 +9,7 @@ use crossterm::event::{
 };
 
 use crate::audio::{self, Sound};
-use crate::block::{
-    def, is_solid, palette_base, palette_block, HOTBARS, PAGE_NAMES, PALETTE_PAGES,
-};
+use crate::block::{def, is_solid, palette_block, HOTBARS, PAGE_NAMES, PALETTE_PAGES};
 use crate::commands::{self, CommandAction};
 use crate::ime;
 use crate::math::{fnv1a64, hash_u32, Rng, Vec3, TAU};
@@ -187,6 +185,7 @@ pub struct App {
     settings: Settings,
     settings_path: PathBuf,
     inventory_cursor: usize,
+    inventory_hover_tab: Option<usize>,
     command_history: Vec<String>,
     command_history_pos: Option<usize>,
     hour: f32,
@@ -363,6 +362,7 @@ impl App {
             settings,
             settings_path,
             inventory_cursor: 0,
+            inventory_hover_tab: None,
             command_history: Vec::new(),
             command_history_pos: None,
             hour,
@@ -484,8 +484,12 @@ impl App {
             }
             "inventory" => {
                 let page = self.page.min(PALETTE_PAGES - 1);
-                self.inventory_cursor = (page - palette_base(page)) * 9 + self.slot.min(8);
-                self.mode = Mode::Inventory { hover: Some(12) };
+                self.inventory_cursor = self.slot.min(8);
+                self.inventory_hover_tab = None;
+                let hover = Some(3)
+                    .filter(|&slot| palette_block(page, slot).is_some())
+                    .or_else(|| (0..9).find(|&slot| palette_block(page, slot).is_some()));
+                self.mode = Mode::Inventory { hover };
                 self.clear_target();
             }
             "command" => {
@@ -648,6 +652,7 @@ impl App {
         self.mode = Mode::Playing;
         self.has_played = true;
         self.save_status = None;
+        self.inventory_hover_tab = None;
         self.clear_input();
         self.refresh_target();
     }
@@ -868,8 +873,9 @@ impl App {
     }
 
     fn open_inventory(&mut self) {
-        let page = self.page.min(PALETTE_PAGES - 1);
-        self.inventory_cursor = (page - palette_base(page)) * 9 + self.slot.min(8);
+        self.inventory_cursor = self.slot.min(8);
+        self.normalize_inventory_cursor();
+        self.inventory_hover_tab = None;
         self.mode = Mode::Inventory { hover: None };
         self.clear_target();
         self.clear_input();
@@ -1443,15 +1449,40 @@ impl App {
         self.command_history_pos = None;
     }
 
+    fn normalize_inventory_cursor(&mut self) {
+        let mut cursor = self.inventory_cursor.min(8);
+        while cursor > 0 && palette_block(self.page, cursor).is_none() {
+            cursor -= 1;
+        }
+        self.inventory_cursor = cursor;
+    }
+
+    fn switch_inventory_tab(&mut self, delta: i32) {
+        self.page = (self.page as i32 + delta).rem_euclid(PALETTE_PAGES as i32) as usize;
+        self.normalize_inventory_cursor();
+        self.inventory_hover_tab = None;
+        audio::play(Sound::Page);
+    }
+
+    fn move_inventory_cursor(&mut self, delta: i32) {
+        let mut cursor = self.inventory_cursor.min(8);
+        for _ in 0..9 {
+            cursor = (cursor as i32 + delta).rem_euclid(9) as usize;
+            if palette_block(self.page, cursor).is_some() {
+                break;
+            }
+        }
+        self.inventory_cursor = cursor;
+        audio::play(Sound::UiMove);
+    }
+
     fn select_inventory_slot(&mut self, index: usize) {
-        let index = index.min(17);
-        let base = palette_base(self.page);
-        self.page = (base + index / 9).min(PALETTE_PAGES - 1);
-        self.slot = index % 9;
-        let Some(block) = palette_block(self.page, self.slot) else {
+        let slot = index.min(8);
+        let Some(block) = palette_block(self.page, slot) else {
             audio::play(Sound::Deny);
             return;
         };
+        self.slot = slot;
         let info = def(block);
         self.enter_playing();
         self.toast(format!("已选择 {}", info.name_zh), ToastTone::Info);
@@ -1464,54 +1495,33 @@ impl App {
         };
         let fresh = key.kind == KeyEventKind::Press;
         let nav = matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat);
-        let mut cursor = self.inventory_cursor.min(17);
+        let code = canonical_key(key.code);
         let mut handled = true;
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('E') if fresh => {
+        match code {
+            KeyCode::Esc | KeyCode::Char('e') if fresh => {
                 self.enter_playing();
                 audio::play(Sound::UiBack);
                 return;
             }
-            KeyCode::Tab | KeyCode::BackTab if fresh => {
-                let base = palette_base(self.page);
-                let next_base = if key.code == KeyCode::BackTab {
-                    (base + PALETTE_PAGES - 2) % PALETTE_PAGES
-                } else {
-                    (base + 2) % PALETTE_PAGES
-                };
-                self.page = next_base + cursor / 9;
-                audio::play(Sound::Page);
-            }
-            KeyCode::Left if nav => {
-                let page = cursor / 9;
-                let slot = cursor % 9;
-                cursor = page * 9 + (slot + 8) % 9;
-                audio::play(Sound::UiMove);
-            }
-            KeyCode::Right if nav => {
-                let page = cursor / 9;
-                let slot = cursor % 9;
-                cursor = page * 9 + (slot + 1) % 9;
-                audio::play(Sound::UiMove);
-            }
-            KeyCode::Up | KeyCode::Down if nav => {
-                cursor = if cursor < 9 { cursor + 9 } else { cursor - 9 };
-                audio::play(Sound::UiMove);
-            }
+            KeyCode::Tab if fresh => self.switch_inventory_tab(1),
+            KeyCode::BackTab if fresh => self.switch_inventory_tab(-1),
+            KeyCode::Left | KeyCode::Char('a') if nav => self.move_inventory_cursor(-1),
+            KeyCode::Right | KeyCode::Char('d') if nav => self.move_inventory_cursor(1),
+            KeyCode::Up | KeyCode::Char('w') if nav => self.switch_inventory_tab(-1),
+            KeyCode::Down | KeyCode::Char('s') if nav => self.switch_inventory_tab(1),
             KeyCode::Enter | KeyCode::Char(' ') if fresh => {
-                self.select_inventory_slot(cursor);
+                self.select_inventory_slot(self.inventory_cursor);
                 return;
             }
             KeyCode::Char(c @ '1'..='9') if fresh => {
-                let page = cursor / 9;
-                self.select_inventory_slot(page * 9 + (c as u8 - b'1') as usize);
+                self.select_inventory_slot((c as u8 - b'1') as usize);
                 return;
             }
             _ => handled = false,
         }
         if handled {
-            self.inventory_cursor = cursor;
             self.mode = Mode::Inventory { hover: None };
+            self.inventory_hover_tab = None;
         } else {
             self.mode = Mode::Inventory { hover };
         }
@@ -2292,15 +2302,10 @@ impl App {
                 audio::play(Sound::UiMove);
             }
             Mode::Inventory { .. } => {
-                let local = self.inventory_cursor.min(17);
-                let local_page = local / 9;
-                let slot = local % 9;
-                let base = palette_base(self.page);
-                let next_base =
-                    (base as i32 + direction * 2).rem_euclid(PALETTE_PAGES as i32) as usize;
-                self.page = (next_base + local_page).min(PALETTE_PAGES - 1);
-                self.inventory_cursor = local_page * 9 + slot;
-                self.normalize_palette_slot();
+                self.page =
+                    (self.page as i32 + direction).rem_euclid(PALETTE_PAGES as i32) as usize;
+                self.normalize_inventory_cursor();
+                self.inventory_hover_tab = None;
                 self.mode = Mode::Inventory { hover: None };
                 audio::play(Sound::Page);
             }
@@ -2343,8 +2348,8 @@ impl App {
                 }
             }
             Mode::Inventory { hover } => {
-                let rects = overlays::inventory_slot_rects(cols, rows);
-                let new_hover = (0..18).find(|index| rects[*index].contains(column, row));
+                self.inventory_hover_tab = overlays::inventory_tab_at(cols, rows, column, row);
+                let new_hover = overlays::inventory_slot_at(cols, rows, column, row);
                 if let Some(index) = new_hover {
                     self.inventory_cursor = index;
                 }
@@ -2434,8 +2439,17 @@ impl App {
                 }
             }
             Mode::Inventory { hover } => {
-                let rects = overlays::inventory_slot_rects(cols, rows);
-                if let Some(index) = (0..18).find(|index| rects[*index].contains(column, row)) {
+                if let Some(index) = overlays::inventory_tab_at(cols, rows, column, row) {
+                    if index != self.page {
+                        self.page = index;
+                        self.normalize_inventory_cursor();
+                        audio::play(Sound::Page);
+                    }
+                    self.inventory_hover_tab = Some(index);
+                    self.mode = Mode::Inventory { hover: None };
+                    return AppSignal::Continue;
+                }
+                if let Some(index) = overlays::inventory_slot_at(cols, rows, column, row) {
                     self.inventory_cursor = index;
                     self.select_inventory_slot(index);
                     return AppSignal::Continue;
@@ -3014,10 +3028,25 @@ impl App {
                 draw_help(&mut canvas, help_return_label(*from));
             }
             Mode::Inventory { hover } => {
-                let highlight = (*hover).or(Some(self.inventory_cursor.min(17)));
+                let highlight = (*hover).or(Some(self.inventory_cursor.min(8)));
                 let page = self.page.min(PALETTE_PAGES - 1);
-                let block = HOTBARS[page][self.slot.min(8)];
-                overlays::draw_inventory(&mut canvas, highlight, block, page, self.slot.min(8));
+                let slot = self.slot.min(8);
+                let block = palette_block(page, slot)
+                    .or_else(|| {
+                        (0..9usize)
+                            .rev()
+                            .find_map(|index| palette_block(page, index))
+                    })
+                    .unwrap_or(HOTBARS[0][0]);
+                overlays::draw_inventory(
+                    &mut canvas,
+                    highlight,
+                    self.inventory_hover_tab,
+                    block,
+                    page,
+                    slot,
+                    self.glyphs == GlyphMode::Octant,
+                );
             }
             Mode::Command {
                 input,

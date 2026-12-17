@@ -1,25 +1,23 @@
-use crate::block::{def, palette_base, palette_block, PAGE_NAMES, PALETTE_PAGES};
+use crate::block::{def, is_environment_plant, palette_block, PAGE_NAMES, PALETTE_PAGES};
 use crate::screens::{
-    draw_panel_shell, draw_rule, C_AQUA, C_CORAL, C_CREAM, C_DIM, C_GOLD, C_INK, C_MINT, C_MUTED,
-    C_PANEL, C_PANEL_HI, C_PANEL_ROW, C_RULE,
+    best_octant, cube_pixels, draw_panel_shell, draw_rule, plant_pixels, C_AQUA, C_CORAL, C_CREAM,
+    C_DIM, C_GOLD, C_INK, C_MINT, C_MUTED, C_PANEL, C_PANEL_HI, C_PANEL_ROW, C_RULE, C_SLOT_BOTTOM,
+    C_SLOT_TOP,
 };
-use crate::texture;
-use crate::ui::{char_width, draw_spans, spans_width, Canvas, Rgb, Style};
+use crate::ui::{char_width, draw_spans, Canvas, Rgb, Style};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-const INVENTORY_PANEL_H: i32 = 17;
 const INVENTORY_PANEL_MIN_W: usize = 76;
-const INVENTORY_PANEL_MAX_W: usize = 92;
-const INVENTORY_WIDE_W: usize = 106;
-const INVENTORY_WIDE_THRESHOLD: usize = 116;
+const INVENTORY_PANEL_MAX_W: usize = 124;
+const INVENTORY_TAB_H: i32 = 2;
+const INVENTORY_BODY_H: i32 = 20;
+const INVENTORY_PANEL_H: i32 = INVENTORY_TAB_H + INVENTORY_BODY_H;
+const INVENTORY_TAB_MIN_W: i32 = 8;
+const INVENTORY_TAB_MAX_W: i32 = 14;
 const SLOTS_PER_PAGE: usize = 9;
-const SLOT_COUNT: usize = 18;
-const SLOT_W: i32 = 8;
-const SLOT_H: i32 = 4;
-const SLOT_STRIDE: i32 = SLOT_W;
-const SLOT_GRID_W: i32 = 9 * SLOT_STRIDE;
-const SLOT_ROW_OFFSETS: [i32; 2] = [4, 9];
+const SLOT_H: i32 = 5;
+const SLOT_ROW_OFFSET: i32 = 4;
 
 const COMMAND_PANEL_H: i32 = 22;
 const COMMAND_PANEL_MIN_W: usize = 76;
@@ -70,49 +68,6 @@ pub struct SettingsViewModel<'a> {
     pub volume: u8,
     pub pack: &'a str,
     pub status: Option<&'a str>,
-}
-
-fn draw_spans_clipped(
-    canvas: &mut Canvas,
-    x: i32,
-    y: i32,
-    max_w: i32,
-    spans: &[(&str, Style)],
-) -> i32 {
-    let mut cx = x;
-    let limit = x.saturating_add(max_w.max(0));
-    for (text, style) in spans {
-        for ch in text.chars() {
-            if ch == '\n' || ch == '\r' {
-                break;
-            }
-            let width = char_width(ch) as i32;
-            if width == 0 {
-                continue;
-            }
-            if cx.saturating_add(width) > limit {
-                return cx;
-            }
-            let mut buf = [0u8; 4];
-            let encoded: &str = ch.encode_utf8(&mut buf);
-            cx = canvas.put_text(cx, y, encoded, *style);
-        }
-    }
-    cx
-}
-
-fn draw_spans_centered_in(
-    canvas: &mut Canvas,
-    x0: i32,
-    y: i32,
-    max_w: i32,
-    spans: &[(&str, Style)],
-) -> i32 {
-    let max_w = max_w.max(0);
-    let total = spans_width(spans);
-    let shown = total.min(max_w);
-    let x = x0 + (max_w - shown) / 2;
-    draw_spans_clipped(canvas, x, y, shown, spans)
 }
 
 fn prefix_by_width(text: &str, max_w: i32) -> (&str, i32) {
@@ -166,62 +121,102 @@ fn draw_text_fitted(
     short_w + 1
 }
 
-fn block_icon(block: u8, size: usize) -> [[Rgb; 8]; 8] {
-    let tile = texture::preview_tile(block);
-    let mut out = [[C_INK; 8]; 8];
-    for (row, out_row) in out.iter_mut().enumerate().take(size) {
-        let pick_y = (((row as f32 + 0.5) * 16.0 / size as f32) as usize).min(15);
-        for (col, out_pixel) in out_row.iter_mut().enumerate().take(size) {
-            let pick_x = (((col as f32 + 0.5) * 16.0 / size as f32) as usize).min(15);
-            let v = tile[pick_y][pick_x];
-            *out_pixel = [
-                (v.x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
-                (v.y.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
-                (v.z.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
-            ];
-        }
-    }
-    out
-}
-
 #[derive(Clone, Copy)]
-struct CachedHalfBlock {
-    top: Rgb,
-    bottom: Rgb,
+struct CachedGlyph {
+    ch: char,
+    fg: Rgb,
+    bg: Rgb,
 }
 
 thread_local! {
-    static BLOCK_ICON_CACHE: RefCell<HashMap<u32, [CachedHalfBlock; 32]>> =
+    static BLOCK_ART_CACHE: RefCell<HashMap<u64, Vec<CachedGlyph>>> =
         RefCell::new(HashMap::new());
 }
 
-fn draw_block_icon(canvas: &mut Canvas, x: i32, y: i32, block: u8, size: usize) {
-    let key = ((block as u32) << 8) | size as u32;
-    let halves = BLOCK_ICON_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some(&halves) = cache.get(&key) {
-            return halves;
-        }
-        let icon = block_icon(block, size);
-        let mut halves = [CachedHalfBlock {
-            top: C_INK,
-            bottom: C_INK,
-        }; 32];
-        for row in 0..(size / 2).min(4) {
-            for col in 0..size.min(8) {
-                halves[row * 8 + col] = CachedHalfBlock {
-                    top: icon[row * 2][col],
-                    bottom: icon[row * 2 + 1][col],
+fn block_art_key(block: u8, bg: Rgb, cols: usize, rows: usize, octant: bool) -> u64 {
+    (block as u64)
+        | ((bg[0] as u64) << 8)
+        | ((bg[1] as u64) << 16)
+        | ((bg[2] as u64) << 24)
+        | ((cols as u64) << 32)
+        | ((rows as u64) << 40)
+        | ((octant as u64) << 48)
+}
+
+fn build_block_art(block: u8, bg: Rgb, cols: usize, rows: usize, octant: bool) -> Vec<CachedGlyph> {
+    let width_px = cols * 2;
+    let height_px = rows * 4;
+    let pixels = if is_environment_plant(block) {
+        plant_pixels(block, bg, width_px, height_px)
+    } else {
+        cube_pixels(block, bg, width_px, height_px)
+    };
+    let mut glyphs = Vec::with_capacity(cols * rows);
+    for row in 0..rows {
+        for col in 0..cols {
+            if octant {
+                let cell =
+                    std::array::from_fn(|i| pixels[(row * 4 + i / 2) * width_px + col * 2 + i % 2]);
+                let (ch, fg, bg) = best_octant(cell);
+                glyphs.push(CachedGlyph { ch, fg, bg });
+            } else {
+                let mut top = [0u32; 3];
+                let mut bottom = [0u32; 3];
+                for sub_row in 0..4 {
+                    let target = if sub_row < 2 { &mut top } else { &mut bottom };
+                    for sub_col in 0..2 {
+                        let pixel = pixels[(row * 4 + sub_row) * width_px + col * 2 + sub_col];
+                        target[0] += pixel[0] as u32;
+                        target[1] += pixel[1] as u32;
+                        target[2] += pixel[2] as u32;
+                    }
+                }
+                let average = |sum: [u32; 3]| -> Rgb {
+                    [
+                        ((sum[0] + 2) / 4) as u8,
+                        ((sum[1] + 2) / 4) as u8,
+                        ((sum[2] + 2) / 4) as u8,
+                    ]
                 };
+                glyphs.push(CachedGlyph {
+                    ch: '▀',
+                    fg: average(top),
+                    bg: average(bottom),
+                });
             }
         }
-        cache.insert(key, halves);
-        halves
+    }
+    glyphs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_block_art(
+    canvas: &mut Canvas,
+    x: i32,
+    y: i32,
+    block: u8,
+    bg: Rgb,
+    cols: usize,
+    rows: usize,
+    octant: bool,
+) {
+    let key = block_art_key(block, bg, cols, rows, octant);
+    let glyphs = BLOCK_ART_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache
+            .entry(key)
+            .or_insert_with(|| build_block_art(block, bg, cols, rows, octant))
+            .clone()
     });
-    for row in 0..(size / 2).min(4) {
-        for col in 0..size.min(8) {
-            let half = halves[row * 8 + col];
-            canvas.put_halfblock(x + col as i32, y + row as i32, half.top, half.bottom);
+    for row in 0..rows {
+        for col in 0..cols {
+            let glyph = glyphs[row * cols + col];
+            canvas.set_cell(
+                x + col as i32,
+                y + row as i32,
+                glyph.ch,
+                Style::fg(glyph.fg).with_bg(glyph.bg),
+            );
         }
     }
 }
@@ -233,59 +228,161 @@ fn sanitize_input_char(ch: char) -> char {
     }
 }
 
+fn inventory_slot_step(panel_w: i32) -> i32 {
+    let inner_w = (panel_w - 8).max(0);
+    ((inner_w + 1) / SLOTS_PER_PAGE as i32).clamp(7, 13)
+}
+
 pub fn inventory_panel_rect(cols: usize, rows: usize) -> Rect {
-    let panel_w = if cols >= INVENTORY_WIDE_THRESHOLD {
-        INVENTORY_WIDE_W
-    } else {
-        cols.saturating_sub(4)
-            .clamp(INVENTORY_PANEL_MIN_W, INVENTORY_PANEL_MAX_W)
-    } as i32;
-    let panel_h = INVENTORY_PANEL_H;
+    let panel_w = cols
+        .saturating_sub(8)
+        .clamp(INVENTORY_PANEL_MIN_W, INVENTORY_PANEL_MAX_W) as i32;
     let x = (cols as i32 - panel_w) / 2;
-    let y = (rows as i32 - panel_h) / 2;
+    let y = (rows as i32 - INVENTORY_PANEL_H) / 2;
     Rect {
         x,
         y,
         w: panel_w,
-        h: panel_h,
+        h: INVENTORY_PANEL_H,
     }
 }
 
-pub fn inventory_slot_rects(cols: usize, rows: usize) -> [Rect; 18] {
+pub fn inventory_tab_rects(cols: usize, rows: usize) -> [Rect; PALETTE_PAGES] {
     let panel = inventory_panel_rect(cols, rows);
-    let wide = cols >= INVENTORY_WIDE_THRESHOLD;
-    let slots_x0 = if wide {
-        panel.x + 4
-    } else {
-        panel.x + (panel.w - SLOT_GRID_W) / 2
-    };
-    let mut rects = [Rect {
-        x: 0,
-        y: 0,
-        w: SLOT_W,
-        h: SLOT_H,
-    }; SLOT_COUNT];
-    for page in 0..2usize {
-        let y = panel.y + SLOT_ROW_OFFSETS[page];
-        for slot in 0..SLOTS_PER_PAGE {
-            let x = slots_x0 + slot as i32 * SLOT_STRIDE;
-            rects[page * SLOTS_PER_PAGE + slot] = Rect {
-                x,
-                y,
-                w: SLOT_W,
-                h: SLOT_H,
-            };
-        }
-    }
-    rects
+    let inner_w = (panel.w - 8).max(0);
+    let gaps = PALETTE_PAGES as i32 - 1;
+    let gap = i32::from(inner_w >= PALETTE_PAGES as i32 * INVENTORY_TAB_MIN_W + gaps);
+    let tab_w = ((inner_w - gap * gaps) / PALETTE_PAGES as i32)
+        .clamp(INVENTORY_TAB_MIN_W, INVENTORY_TAB_MAX_W);
+    let total = tab_w * PALETTE_PAGES as i32 + gap * gaps;
+    let start_x = panel.x + (panel.w - total) / 2;
+    std::array::from_fn(|index| Rect {
+        x: start_x + index as i32 * (tab_w + gap),
+        y: panel.y,
+        w: tab_w,
+        h: INVENTORY_TAB_H + 1,
+    })
 }
 
+pub fn inventory_slot_rects(cols: usize, rows: usize) -> [Rect; SLOTS_PER_PAGE] {
+    let panel = inventory_panel_rect(cols, rows);
+    let step = inventory_slot_step(panel.w);
+    let slot_w = step - 1;
+    let grid_w = step * SLOTS_PER_PAGE as i32 - 1;
+    let x0 = panel.x + (panel.w - grid_w) / 2;
+    let y0 = panel.y + INVENTORY_TAB_H + SLOT_ROW_OFFSET;
+    std::array::from_fn(|index| Rect {
+        x: x0 + index as i32 * step,
+        y: y0,
+        w: slot_w,
+        h: SLOT_H,
+    })
+}
+
+pub fn inventory_tab_at(cols: usize, rows: usize, x: i32, y: i32) -> Option<usize> {
+    inventory_tab_rects(cols, rows)
+        .iter()
+        .position(|rect| rect.contains(x, y))
+}
+
+pub fn inventory_slot_at(cols: usize, rows: usize, x: i32, y: i32) -> Option<usize> {
+    inventory_slot_rects(cols, rows)
+        .iter()
+        .position(|rect| rect.contains(x, y))
+}
+
+fn draw_inventory_tab(
+    canvas: &mut Canvas,
+    tab: Rect,
+    label: &str,
+    active: bool,
+    hovered: bool,
+    body_y: i32,
+) {
+    let top = if active { tab.y } else { tab.y + 1 };
+    let bg = if active {
+        C_PANEL
+    } else if hovered {
+        C_PANEL_HI
+    } else {
+        C_PANEL_ROW
+    };
+    for dx in 0..tab.w {
+        let ch = if dx == 0 {
+            '╭'
+        } else if dx == tab.w - 1 {
+            '╮'
+        } else {
+            '─'
+        };
+        let fg = if active && (1..=2).contains(&dx) {
+            C_CORAL
+        } else if hovered {
+            C_GOLD
+        } else {
+            C_RULE
+        };
+        canvas.set_cell(tab.x + dx, top, ch, Style::fg(fg).with_bg(bg));
+    }
+    let label_y = top + 1;
+    canvas.fill_rect(tab.x + 1, label_y, tab.w - 2, 1, bg);
+    canvas.set_cell(tab.x, label_y, '│', Style::fg(C_RULE).with_bg(bg));
+    canvas.set_cell(
+        tab.x + tab.w - 1,
+        label_y,
+        '│',
+        Style::fg(C_RULE).with_bg(bg),
+    );
+    let label_w = Canvas::text_width(label) as i32;
+    let label_x = tab.x + (tab.w - label_w) / 2;
+    let label_style = if active {
+        Style::fg_bold(C_CREAM).with_bg(bg)
+    } else if hovered {
+        Style::fg_bold(C_GOLD).with_bg(bg)
+    } else {
+        Style::fg(C_MUTED).with_bg(bg)
+    };
+    canvas.put_text(label_x, label_y, label, label_style);
+    if active {
+        for dx in 1..tab.w - 1 {
+            canvas.set_cell(tab.x + dx, body_y, ' ', Style::fg(C_RULE).with_bg(C_PANEL));
+        }
+        canvas.set_cell(tab.x, body_y, '│', Style::fg(C_RULE).with_bg(C_PANEL));
+        canvas.set_cell(
+            tab.x + tab.w - 1,
+            body_y,
+            '│',
+            Style::fg(C_RULE).with_bg(C_PANEL),
+        );
+    }
+}
+
+fn draw_inventory_preview_box(canvas: &mut Canvas, rect: Rect) {
+    canvas.fill_rect(rect.x, rect.y, rect.w, rect.h, C_PANEL_HI);
+    let border = Style::fg(C_RULE).with_bg(C_PANEL_HI);
+    for x in rect.x + 1..rect.x + rect.w - 1 {
+        canvas.set_cell(x, rect.y, '─', border);
+        canvas.set_cell(x, rect.y + rect.h - 1, '─', border);
+    }
+    for y in rect.y + 1..rect.y + rect.h - 1 {
+        canvas.set_cell(rect.x, y, '│', border);
+        canvas.set_cell(rect.x + rect.w - 1, y, '│', border);
+    }
+    canvas.set_cell(rect.x, rect.y, '╭', border);
+    canvas.set_cell(rect.x + rect.w - 1, rect.y, '╮', border);
+    canvas.set_cell(rect.x, rect.y + rect.h - 1, '╰', border);
+    canvas.set_cell(rect.x + rect.w - 1, rect.y + rect.h - 1, '╯', border);
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw_inventory(
     canvas: &mut Canvas,
     hover: Option<usize>,
+    hover_tab: Option<usize>,
     selected_block: u8,
     page: usize,
     slot: usize,
+    octant: bool,
 ) {
     let cols = canvas.width;
     let rows = canvas.height;
@@ -294,154 +391,176 @@ pub fn draw_inventory(
     canvas.shade_rect_pixels(0, 0, w, h, 0.46, C_INK, 0.56);
 
     let panel = inventory_panel_rect(cols, rows);
+    let tabs = inventory_tab_rects(cols, rows);
     let slots = inventory_slot_rects(cols, rows);
     let px = panel.x;
     let py = panel.y;
-    let slots_x0 = slots[0].x;
-    let grid_right = slots_x0 + SLOT_GRID_W;
+    let body_y = py + INVENTORY_TAB_H;
     let page = page.min(PALETTE_PAGES - 1);
-    let base = palette_base(page);
-    let wide = cols >= INVENTORY_WIDE_THRESHOLD;
-    draw_panel_shell(canvas, px, py, panel.w, panel.h);
+    draw_panel_shell(canvas, px, body_y, panel.w, INVENTORY_BODY_H);
 
-    canvas.put_text(px + 5, py + 1, "物品栏", Style::fg_bold(C_CREAM));
-    let page_indicator = format!("↑ {}–{} / {} ↓", base + 1, base + 2, PALETTE_PAGES);
-    let page_w = Canvas::text_width(&page_indicator) as i32;
+    canvas.put_text(px + 5, body_y + 1, "物品栏", Style::fg_bold(C_CREAM));
+    let indicator = format!("{}  {} / {}", PAGE_NAMES[page], page + 1, PALETTE_PAGES);
+    let indicator_w = Canvas::text_width(&indicator) as i32;
     canvas.put_text(
-        px + panel.w - 5 - page_w,
-        py + 1,
-        &page_indicator,
+        px + panel.w - 5 - indicator_w,
+        body_y + 1,
+        &indicator,
         Style::fg(C_DIM),
     );
-    draw_rule(canvas, px + 3, py + 2, panel.w - 6, Style::fg(C_RULE));
+    draw_rule(canvas, px + 3, body_y + 2, panel.w - 6, Style::fg(C_RULE));
 
-    for (band, label_y) in [py + 3, py + 8].into_iter().enumerate() {
-        let label = PAGE_NAMES[base + band];
-        canvas.put_text(slots_x0, label_y, label, Style::fg_bold(C_GOLD));
-        let label_w = Canvas::text_width(label) as i32;
-        let line_x = slots_x0 + label_w + 1;
-        if grid_right - line_x > 1 {
-            draw_rule(
-                canvas,
-                line_x,
-                label_y,
-                grid_right - line_x,
-                Style::fg(C_RULE),
-            );
-        }
+    for (index, tab) in tabs.iter().enumerate() {
+        draw_inventory_tab(
+            canvas,
+            *tab,
+            PAGE_NAMES[index],
+            index == page,
+            hover_tab == Some(index),
+            body_y,
+        );
     }
 
-    for (i, rect) in slots.iter().enumerate() {
-        let slot_page = i / SLOTS_PER_PAGE;
-        let slot_idx = i % SLOTS_PER_PAGE;
-        let actual_page = base + slot_page;
-        let hovered = hover == Some(i);
+    for (index, rect) in slots.iter().enumerate() {
         let x = rect.x;
         let y = rect.y;
-        let Some(block) = palette_block(actual_page, slot_idx) else {
+        let slot_w = rect.w;
+        let hovered = hover == Some(index);
+        let Some(block) = palette_block(page, index) else {
+            canvas.fill_rect(x, y, slot_w, SLOT_H, C_SLOT_BOTTOM);
             if hovered {
-                canvas.fill_rect(x, y, SLOT_W, SLOT_H, C_PANEL_HI);
+                canvas.fill_rect(x, y, slot_w, SLOT_H, C_PANEL_HI);
             }
             continue;
         };
-        let equipped = page == actual_page && slot.min(8) == slot_idx && block == selected_block;
-
-        if hovered {
-            canvas.fill_rect(x, y, SLOT_W, SLOT_H, C_CREAM);
+        let equipped = slot.min(8) == index && block == selected_block;
+        let bg = if hovered {
+            C_CREAM
         } else if equipped {
-            canvas.fill_rect(x, y, SLOT_W, SLOT_H, C_PANEL_HI);
-            canvas.fill_rect(x, y, 1, 3, C_CORAL);
-            canvas.fill_rect(x + SLOT_W - 1, y, 1, 3, C_CORAL);
-        }
-        draw_block_icon(canvas, x + 1, y, block, 6);
-
-        let digit = (slot_idx + 1).to_string();
-        let digit_style = if hovered {
-            Style::fg_bold(C_INK).with_bg(C_CREAM)
-        } else if equipped {
-            Style::fg_bold(C_CREAM).with_bg(C_PANEL_HI)
+            C_PANEL_HI
         } else {
-            Style::fg_bold(C_GOLD).with_bg(C_PANEL)
+            C_SLOT_BOTTOM
         };
-        canvas.put_text(x + 3, y + 3, &digit, digit_style);
+        canvas.fill_rect(x, y, slot_w, SLOT_H, bg);
+        if equipped && !hovered {
+            canvas.fill_rect(x, y, 1, SLOT_H, C_CORAL);
+            canvas.fill_rect(x + slot_w - 1, y, 1, SLOT_H, C_CORAL);
+        } else if !hovered {
+            canvas.fill_rect(x, y, slot_w, 1, C_SLOT_TOP);
+        }
+        let wide_slot = slot_w >= 10;
+        let (icon_cols, icon_rows) = if is_environment_plant(block) {
+            if wide_slot {
+                (8usize, 4usize)
+            } else {
+                (5, 3)
+            }
+        } else if wide_slot {
+            (7, 4)
+        } else {
+            (5, 3)
+        };
+        let icon_x = x + (slot_w - icon_cols as i32) / 2;
+        let icon_y = y + 1;
+        draw_block_art(
+            canvas, icon_x, icon_y, block, bg, icon_cols, icon_rows, octant,
+        );
+        let digit = (index + 1).to_string();
+        let digit_style = if hovered {
+            Style::fg_bold(C_INK).with_bg(bg)
+        } else if equipped {
+            Style::fg_bold(C_CREAM).with_bg(bg)
+        } else {
+            Style::fg_bold(C_GOLD).with_bg(bg)
+        };
+        canvas.put_text(x + 1, y, &digit, digit_style);
     }
 
-    let hovered_slot = hover.filter(|&idx| idx < SLOT_COUNT);
-    let hovered_slot = hovered_slot
-        .filter(|&idx| palette_block(base + idx / SLOTS_PER_PAGE, idx % SLOTS_PER_PAGE).is_some());
-    let (target_block, target_page, target_slot) = if let Some(idx) = hovered_slot {
-        let target_page = base + idx / SLOTS_PER_PAGE;
-        let target_slot = idx % SLOTS_PER_PAGE;
-        (
-            palette_block(target_page, target_slot).unwrap_or(selected_block),
-            target_page,
-            target_slot,
-        )
-    } else {
-        (selected_block, page, slot.min(8))
-    };
+    let hovered_slot =
+        hover.filter(|&index| index < SLOTS_PER_PAGE && palette_block(page, index).is_some());
+    let equipped_slot = slot.min(SLOTS_PER_PAGE - 1);
+    let first_slot = (0..SLOTS_PER_PAGE)
+        .find(|&index| palette_block(page, index).is_some())
+        .unwrap_or(0);
+    let target_slot = hovered_slot
+        .or_else(|| palette_block(page, equipped_slot).map(|_| equipped_slot))
+        .unwrap_or(first_slot);
+    let target_block = palette_block(page, target_slot).unwrap_or(selected_block);
     let info = def(target_block);
     let is_equipped =
-        target_page == page && target_slot == slot.min(8) && target_block == selected_block;
+        target_slot == equipped_slot && palette_block(page, target_slot) == Some(selected_block);
 
-    if wide {
-        let sx = grid_right + 4;
-        for row in (py + 4)..(py + 13) {
-            canvas.set_cell(sx - 2, row, '│', Style::fg(C_RULE));
-        }
-        canvas.fill_rect(sx, py + 4, 10, 6, C_PANEL_HI);
-        canvas.set_cell(sx, py + 4, '╭', Style::fg(C_RULE).with_bg(C_PANEL_HI));
-        canvas.set_cell(sx + 9, py + 4, '╮', Style::fg(C_RULE).with_bg(C_PANEL_HI));
-        canvas.set_cell(sx, py + 9, '╰', Style::fg(C_RULE).with_bg(C_PANEL_HI));
-        canvas.set_cell(sx + 9, py + 9, '╯', Style::fg(C_RULE).with_bg(C_PANEL_HI));
-        for row in (py + 5)..(py + 9) {
-            canvas.set_cell(sx, row, '│', Style::fg(C_RULE).with_bg(C_PANEL_HI));
-            canvas.set_cell(sx + 9, row, '│', Style::fg(C_RULE).with_bg(C_PANEL_HI));
-        }
-        draw_block_icon(canvas, sx + 1, py + 5, target_block, 8);
-
-        let tx = sx + 12;
-        canvas.put_text(tx, py + 4, info.name_zh, Style::fg_bold(C_CREAM));
-        draw_text_fitted(
-            canvas,
-            tx,
-            py + 5,
-            10,
-            info.name_en,
-            Style::fg(C_MUTED),
-            true,
-        );
-        draw_spans(
-            canvas,
-            tx,
-            py + 7,
-            &[
-                ("分组 ", Style::fg(C_DIM)),
-                (PAGE_NAMES[target_page], Style::fg_bold(C_GOLD)),
-            ],
-        );
-        if is_equipped {
-            canvas.put_text(tx, py + 8, "已装备", Style::fg_bold(C_CORAL));
-        } else {
-            canvas.put_text(tx, py + 8, "点击选取", Style::fg_bold(C_AQUA));
-        }
-        let slot_label = format!("{:02} / 09", target_slot + 1);
-        canvas.put_text(tx, py + 10, &slot_label, Style::fg(C_DIM));
+    let preview = Rect {
+        x: px + 6,
+        y: body_y + 11,
+        w: 14,
+        h: 8,
+    };
+    draw_inventory_preview_box(canvas, preview);
+    let (preview_cols, preview_rows) = if is_environment_plant(target_block) {
+        (12usize, 6usize)
     } else {
-        let info_y = py + 14;
-        canvas.fill_rect(slots_x0, info_y, SLOT_GRID_W, 1, C_PANEL_ROW);
-        draw_spans_centered_in(
-            canvas,
-            slots_x0,
-            info_y,
-            SLOT_GRID_W,
-            &[
-                (info.name_zh, Style::fg_bold(C_CREAM)),
-                ("  ·  ", Style::fg(C_DIM)),
-                (PAGE_NAMES[target_page], Style::fg_bold(C_GOLD)),
-            ],
-        );
-    }
+        (10, 6)
+    };
+    draw_block_art(
+        canvas,
+        preview.x + (preview.w - preview_cols as i32) / 2,
+        preview.y + 1,
+        target_block,
+        C_PANEL_HI,
+        preview_cols,
+        preview_rows,
+        octant,
+    );
+
+    let tx = preview.x + preview.w + 3;
+    let right_x = px + panel.w - 6;
+    let status = if is_equipped {
+        "已装备"
+    } else {
+        "点击选取"
+    };
+    let status_style = if is_equipped {
+        Style::fg_bold(C_CORAL)
+    } else {
+        Style::fg_bold(C_AQUA)
+    };
+    let status_w = Canvas::text_width(status) as i32;
+    canvas.put_text(right_x - status_w, body_y + 11, status, status_style);
+    let slot_label = format!("槽位 {:02} / {:02}", target_slot + 1, SLOTS_PER_PAGE);
+    let slot_w = Canvas::text_width(&slot_label) as i32;
+    canvas.put_text(right_x - slot_w, body_y + 12, &slot_label, Style::fg(C_DIM));
+    let name_max_w = (right_x - 10 - tx).max(8);
+    canvas.put_text(tx, body_y + 11, info.name_zh, Style::fg_bold(C_CREAM));
+    draw_text_fitted(
+        canvas,
+        tx,
+        body_y + 12,
+        name_max_w,
+        info.name_en,
+        Style::fg(C_MUTED),
+        true,
+    );
+    draw_spans(
+        canvas,
+        tx,
+        body_y + 14,
+        &[
+            ("分组 ", Style::fg(C_DIM)),
+            (PAGE_NAMES[page], Style::fg_bold(C_GOLD)),
+        ],
+    );
+    let count = (0..SLOTS_PER_PAGE)
+        .filter(|&index| palette_block(page, index).is_some())
+        .count();
+    let count_label = format!("本页 {count} 种材料");
+    let count_w = Canvas::text_width(&count_label) as i32;
+    canvas.put_text(
+        right_x - count_w,
+        body_y + 14,
+        &count_label,
+        Style::fg(C_DIM),
+    );
 }
 
 pub fn settings_panel_rect(cols: usize, rows: usize) -> Rect {

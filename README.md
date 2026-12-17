@@ -17,7 +17,7 @@ OCTOPUS 是一个纯终端体素沙盒：默认使用无圆点的实心八分格
 | 物品栏（按 E） | 指令面板（按 /） |
 | :---: | :---: |
 | <img src="docs/screenshot-inventory.png" alt="物品栏" width="100%"> | <img src="docs/screenshot-command.png" alt="指令面板" width="100%"> |
-| 八页共 69 种材料，两页一组显示；滚轮 / Tab 翻页，鼠标悬停与点击选取 | 支持中文输入法、全角符号、粘贴、历史记录、17 条指令与鼠标点选补全 |
+| 八页共 69 种材料、8 个分类标签页；点击标签 / 滚轮 / Tab 切换，宽面板 9 槽大格与清晰立体图标 | 支持中文输入法、全角符号、粘贴、历史记录、17 条指令与鼠标点选补全 |
 
 其余截图：`docs/screenshot-title.png`、`screenshot-settings.png`、`screenshot-sunset.png`、`screenshot-night.png`、`screenshot-help.png`、`screenshot-pause.png`、`screenshot-confirm.png`、`screenshot-braille.png`、`screenshot-dawn.png`。截图由 `--render-ansi --cols 160 --rows 45` 与 `tools/ansi_to_png.py` 生成。
 
@@ -76,8 +76,9 @@ Linux / macOS：`cargo run --release`（音效与指针锁定仅 Windows 启用�
 | 跳跃、上浮、上升 | `Space` |
 | 双击切换飞行 / 切换行走与飞行 | 双击 `Space` / `G` |
 | 采掘 / 放置 | `F` / `R`，或按住鼠标左键 / 右键连续操作 |
-| 选择当前页方块 | `1`–`9`；游玩时滚轮切槽位，物品栏中滚轮翻页 |
-| 切换材料栏页 / 物品栏页组 | `Tab` / `Shift+Tab` |
+| 选择当前页方块 | `1`–`9`；游玩时滚轮切槽位，物品栏中滚轮切换标签页 |
+| 切换材料栏页 / 物品栏标签页 | `Tab` / `Shift+Tab`（物品栏也可点击标签或 `↑/↓`） |
+| 物品栏移动光标 | `←/→` 或 `A/D`（自动跳过空槽） |
 | 打开物品栏 | `E` |
 | 打开指令面板 | `/`（全角 `／`、`、` 也可） |
 | 打开设置（暂停时） | `O`，或标题/暂停菜单的“设置” |

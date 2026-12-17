@@ -137,40 +137,63 @@ fn rect_contains_is_top_left_inclusive_and_bottom_right_exclusive() {
 fn layout_rects_match_panels_and_do_not_overlap() {
     for (cols, rows) in [(80usize, 24usize), (160, 45)] {
         let inv_panel = inventory_panel_rect(cols, rows);
-        let wide = cols >= INVENTORY_WIDE_THRESHOLD;
-        let inv_w = if wide {
-            INVENTORY_WIDE_W
-        } else {
-            (cols - 4).clamp(76, 92)
-        } as i32;
+        let inv_w = cols
+            .saturating_sub(8)
+            .clamp(INVENTORY_PANEL_MIN_W, INVENTORY_PANEL_MAX_W) as i32;
         let inv_x = (cols as i32 - inv_w) / 2;
-        let inv_y = (rows as i32 - 17) / 2;
+        let inv_y = (rows as i32 - INVENTORY_PANEL_H) / 2;
         assert_eq!(
             inv_panel,
             Rect {
                 x: inv_x,
                 y: inv_y,
                 w: inv_w,
-                h: 17
+                h: INVENTORY_PANEL_H
             }
         );
-        let slots = inventory_slot_rects(cols, rows);
-        assert_rects_inside(&slots, inv_panel);
-        let slots_x0 = if wide {
-            inv_x + 4
-        } else {
-            inv_x + (inv_w - 72) / 2
-        };
-        for (i, rect) in slots.iter().enumerate() {
-            let page = i / 9;
-            let slot = i % 9;
-            assert_eq!(rect.w, 8);
-            assert_eq!(rect.h, 4);
-            assert_eq!(rect.x, slots_x0 + slot as i32 * 8);
-            assert_eq!(rect.y, inv_y + if page == 0 { 4 } else { 9 });
+        let tabs = inventory_tab_rects(cols, rows);
+        assert_eq!(tabs.len(), PALETTE_PAGES);
+        for (index, tab) in tabs.iter().enumerate() {
+            assert!((8..=14).contains(&tab.w));
+            assert_eq!(tab.h, 3);
+            assert!(inv_panel.contains(tab.x, tab.y));
+            assert_rects_inside(&[tabs[0]], inv_panel);
+            if index > 0 {
+                assert!(tabs[index - 1].x + tabs[index - 1].w <= tab.x);
+            }
         }
-        assert_eq!(slots[0].x, slots[9].x);
-        assert_eq!(slots[0].y + 5, slots[9].y);
+        assert_eq!(
+            inventory_tab_at(cols, rows, tabs[3].x, tabs[3].y + 2),
+            Some(3)
+        );
+        let slots = inventory_slot_rects(cols, rows);
+        assert_eq!(slots.len(), SLOTS_PER_PAGE);
+        assert_rects_inside(&slots, inv_panel);
+        let step = slots[1].x - slots[0].x;
+        assert!((7..=13).contains(&step));
+        for (i, rect) in slots.iter().enumerate() {
+            assert_eq!(rect.w, step - 1);
+            assert_eq!(rect.h, SLOT_H);
+            assert_eq!(rect.x, slots[0].x + i as i32 * step);
+            assert_eq!(rect.y, inv_y + INVENTORY_TAB_H + SLOT_ROW_OFFSET);
+            for tab in &tabs {
+                let overlap_x = tab.x < rect.x + rect.w && rect.x < tab.x + tab.w;
+                let overlap_y = tab.y < rect.y + rect.h && rect.y < tab.y + tab.h;
+                assert!(!(overlap_x && overlap_y));
+            }
+        }
+        assert_eq!(
+            inventory_slot_at(cols, rows, slots[4].x + 1, slots[4].y + 2),
+            Some(4)
+        );
+        if cols == 160 {
+            assert_eq!(inv_panel.w, 124);
+            assert_eq!(slots[0].w, 12);
+        }
+        if cols == 80 {
+            assert_eq!(inv_panel.w, 76);
+            assert_eq!(slots[0].w, 6);
+        }
 
         let cmd_panel = command_panel_rect(cols, rows);
         let cmd_w = (cols - 4).clamp(76, 100) as i32;
@@ -218,17 +241,19 @@ fn tiny_and_odd_sizes_are_stable_without_panicking() {
         (200, 60),
     ] {
         let inv_panel = inventory_panel_rect(cols, rows);
-        assert!((76..=106).contains(&inv_panel.w));
-        assert_eq!(inv_panel.h, 17);
+        assert!((76..=124).contains(&inv_panel.w));
+        assert_eq!(inv_panel.h, INVENTORY_PANEL_H);
+        assert_eq!(inventory_tab_rects(cols, rows).len(), PALETTE_PAGES);
         let slots = inventory_slot_rects(cols, rows);
-        assert_eq!(slots.len(), 18);
+        assert_eq!(slots.len(), SLOTS_PER_PAGE);
         let cmd_panel = command_panel_rect(cols, rows);
         assert!((76..=100).contains(&cmd_panel.w));
         assert_eq!(cmd_panel.h, 22);
         assert_eq!(command_suggestion_rects(cols, rows, 20).len(), 18);
 
         let mut canvas = Canvas::new(cols, rows);
-        draw_inventory(&mut canvas, Some(17), HOTBARS[1][8], 1, 8);
+        draw_inventory(&mut canvas, Some(5), Some(2), HOTBARS[1][8], 1, 8, true);
+        draw_inventory(&mut canvas, Some(8), Some(7), HOTBARS[7][0], 7, 0, false);
         draw_command(
             &mut canvas,
             &CommandViewModel {
@@ -243,44 +268,45 @@ fn tiny_and_odd_sizes_are_stable_without_panicking() {
 }
 
 #[test]
-fn inventory_draws_labels_icons_and_info_for_every_hover() {
+fn inventory_draws_all_tabs_labels_and_info_for_every_hover() {
     for (cols, rows) in [(80usize, 24usize), (160, 45)] {
         let hover_cases: Vec<Option<usize>> = std::iter::once(None)
-            .chain((0..18).map(Some))
-            .chain([Some(18), Some(99)])
+            .chain((0..9).map(Some))
+            .chain([Some(9), Some(99)])
             .collect();
         for hover in hover_cases {
             let mut canvas = test_canvas(cols, rows);
-            draw_inventory(&mut canvas, hover, HOTBARS[1][4], 1, 4);
+            draw_inventory(&mut canvas, hover, Some(2), HOTBARS[6][4], 6, 4, true);
             let ansi = canvas.to_ansi(false);
             assert!(ansi.contains("物品栏"));
-            assert!(ansi.contains(PAGE_NAMES[0]));
-            assert!(ansi.contains(PAGE_NAMES[1]));
-            assert!(ansi.contains('▀'));
+            for page_name in PAGE_NAMES {
+                assert!(
+                    ansi.contains(page_name),
+                    "missing tab label {page_name} at {cols}x{rows}"
+                );
+            }
+            assert!(ansi.contains('▀') || ansi.contains('█'));
             assert!(!ansi.contains("INVENTORY"));
             assert!(!ansi.contains("E / Esc"));
             assert_eq!(ansi.matches("\r\n").count(), rows - 1);
             assert_wide_invariants(&canvas);
 
-            match hover.filter(|&idx| idx < 18) {
-                Some(idx) => {
-                    let info = def(HOTBARS[idx / 9][idx % 9]);
-                    assert!(
-                        ansi.contains(info.name_zh),
-                        "missing zh name {} for hover {idx}",
-                        info.name_zh
-                    );
-                    assert!(ansi.contains(PAGE_NAMES[idx / 9]));
-                }
-                None => {
-                    let info = def(HOTBARS[1][4]);
-                    assert!(ansi.contains(info.name_zh));
-                    assert!(ansi.contains(PAGE_NAMES[1]));
-                }
-            }
+            let valid_hover = hover.filter(|&idx| idx < 9 && palette_block(6, idx).is_some());
+            let expected_block = valid_hover
+                .and_then(|idx| palette_block(6, idx))
+                .unwrap_or(HOTBARS[6][4]);
+            let info = def(expected_block);
+            assert!(
+                ansi.contains(info.name_zh),
+                "missing zh name {} for hover {hover:?}",
+                info.name_zh
+            );
+            assert!(ansi.contains(PAGE_NAMES[6]));
 
             let panel = inventory_panel_rect(cols, rows);
+            let tabs = inventory_tab_rects(cols, rows);
             let slots = inventory_slot_rects(cols, rows);
+            assert_rects_inside(&tabs, panel);
             assert_rects_inside(&slots, panel);
             for y in 0..rows as i32 {
                 for x in 0..cols as i32 {
@@ -298,63 +324,142 @@ fn inventory_draws_labels_icons_and_info_for_every_hover() {
 }
 
 #[test]
-fn inventory_marks_equipped_and_hovered_slots() {
-    let slots = inventory_slot_rects(80, 24);
-    let mut canvas = test_canvas(80, 24);
-    draw_inventory(&mut canvas, Some(2), HOTBARS[0][0], 0, 0);
+fn inventory_marks_equipped_hovered_and_hovered_tab() {
+    let cols = 160;
+    let rows = 45;
+    let slots = inventory_slot_rects(cols, rows);
+    let tabs = inventory_tab_rects(cols, rows);
+    let panel = inventory_panel_rect(cols, rows);
+    let mut canvas = test_canvas(cols, rows);
+    draw_inventory(&mut canvas, Some(2), Some(1), HOTBARS[0][0], 0, 0, true);
 
     let equipped = slots[0];
-    assert_eq!(cell_at(&canvas, equipped.x, equipped.y).bg, C_CORAL);
-    assert_eq!(cell_at(&canvas, equipped.x + 7, equipped.y + 2).bg, C_CORAL);
+    assert_eq!(cell_at(&canvas, equipped.x, equipped.y + 2).bg, C_CORAL);
     assert_eq!(
-        cell_at(&canvas, equipped.x + 3, equipped.y + 3).bg,
+        cell_at(&canvas, equipped.x + equipped.w - 1, equipped.y + 2).bg,
+        C_CORAL
+    );
+    assert_eq!(
+        cell_at(&canvas, equipped.x + equipped.w - 2, equipped.y + 2).bg,
         C_PANEL_HI
     );
-    assert_eq!(cell_at(&canvas, equipped.x + 3, equipped.y + 3).fg, C_CREAM);
+    assert_eq!(cell_at(&canvas, equipped.x + 1, equipped.y).fg, C_CREAM);
 
     let hovered = slots[2];
     assert_eq!(cell_at(&canvas, hovered.x, hovered.y).bg, C_CREAM);
-    assert_eq!(cell_at(&canvas, hovered.x + 7, hovered.y + 2).bg, C_CREAM);
-    assert_eq!(cell_at(&canvas, hovered.x + 3, hovered.y + 3).bg, C_CREAM);
-    assert_eq!(cell_at(&canvas, hovered.x + 3, hovered.y + 3).fg, C_INK);
+    assert_eq!(
+        cell_at(&canvas, hovered.x + hovered.w - 2, hovered.y + 2).bg,
+        C_CREAM
+    );
+    assert_eq!(cell_at(&canvas, hovered.x + 1, hovered.y).fg, C_INK);
 
     let normal = slots[1];
-    assert_eq!(cell_at(&canvas, normal.x + 3, normal.y + 3).bg, C_PANEL);
-    assert_eq!(cell_at(&canvas, normal.x + 3, normal.y + 3).fg, C_GOLD);
-    assert_eq!(cell_at(&canvas, normal.x + 1, normal.y).ch, '▀');
+    assert_eq!(cell_at(&canvas, normal.x, normal.y).bg, C_SLOT_TOP);
+    assert_eq!(
+        cell_at(&canvas, normal.x + normal.w - 2, normal.y + 2).bg,
+        C_SLOT_BOTTOM
+    );
+    assert_eq!(cell_at(&canvas, normal.x + 1, normal.y).fg, C_GOLD);
 
-    let mut icon_cells = 0;
-    for y in equipped.y..equipped.y + 3 {
-        for x in equipped.x + 1..equipped.x + 7 {
-            if cell_at(&canvas, x, y).ch == '▀' {
-                icon_cells += 1;
+    // Active tab merges into the panel; hovered tab gets a bright fill.
+    let active = tabs[0];
+    assert!(cell_at(&canvas, active.x + 1, active.y).fg == C_CORAL);
+    assert_eq!(cell_at(&canvas, active.x + 1, active.y + 2).bg, C_PANEL);
+    let hover_tab = tabs[1];
+    let hover_top = cell_at(&canvas, hover_tab.x + 1, hover_tab.y + 1);
+    assert_eq!(hover_top.bg, C_PANEL_HI);
+    assert_eq!(hover_top.fg, C_GOLD);
+    assert_eq!(hover_top.ch, '─');
+    assert!(panel.contains(active.x, active.y));
+
+    // Wide slots render crisp octant glyphs for the 3D cube instead of blurry halfblocks.
+    let icon_x = equipped.x + (equipped.w - 7) / 2;
+    let mut colored = 0;
+    let mut non_halfblock = 0;
+    for y in equipped.y + 1..equipped.y + 5 {
+        for x in icon_x..icon_x + 7 {
+            let glyph = cell_at(&canvas, x, y).ch;
+            if glyph != ' ' {
+                colored += 1;
+            }
+            if glyph != ' ' && glyph != '▀' && glyph != '█' {
+                non_halfblock += 1;
             }
         }
     }
-    assert_eq!(icon_cells, 18);
+    assert!(
+        colored >= 14,
+        "cube icon should fill most of the 7x4 cell grid"
+    );
+    assert!(
+        non_halfblock > 0,
+        "cube icon should use crisp 2x4 octant glyphs"
+    );
 
-    let mut both = test_canvas(80, 24);
-    draw_inventory(&mut both, Some(0), HOTBARS[0][0], 0, 0);
+    let mut both = test_canvas(cols, rows);
+    draw_inventory(&mut both, Some(0), None, HOTBARS[0][0], 0, 0, true);
     assert_eq!(cell_at(&both, equipped.x, equipped.y).bg, C_CREAM);
-    assert_eq!(cell_at(&both, equipped.x + 7, equipped.y).bg, C_CREAM);
-    assert_eq!(cell_at(&both, equipped.x + 3, equipped.y + 3).bg, C_CREAM);
+    assert_eq!(cell_at(&both, equipped.x, equipped.y + 2).bg, C_CREAM);
+    assert_eq!(
+        cell_at(&both, equipped.x + equipped.w - 1, equipped.y + 2).bg,
+        C_CREAM
+    );
 }
 
 #[test]
-fn inventory_renders_every_block_icon() {
-    let mut canvas = test_canvas(80, 24);
-    draw_inventory(&mut canvas, None, HOTBARS[0][0], 0, 0);
-    let slots = inventory_slot_rects(80, 24);
-    for rect in &slots {
-        let mut icon_cells = 0;
-        for y in rect.y..rect.y + 3 {
-            for x in rect.x + 1..rect.x + 7 {
-                if cell_at(&canvas, x, y).ch == '▀' {
-                    icon_cells += 1;
+fn inventory_renders_every_block_icon_tab_and_glyph_mode() {
+    let cols = 160;
+    let rows = 45;
+    let slots = inventory_slot_rects(cols, rows);
+    for (page, page_name) in PAGE_NAMES.iter().enumerate() {
+        for (slot, rect) in slots.iter().enumerate() {
+            let Some(block) = palette_block(page, slot) else {
+                continue;
+            };
+            let mut canvas = test_canvas(cols, rows);
+            draw_inventory(&mut canvas, None, None, block, page, slot, true);
+            let (icon_cols, icon_rows) = if is_environment_plant(block) {
+                (8, 4)
+            } else {
+                (7, 4)
+            };
+            let icon_x = rect.x + (rect.w - icon_cols) / 2;
+            let mut visible = 0;
+            let mut crisp = 0;
+            for y in rect.y + 1..rect.y + 1 + icon_rows {
+                for x in icon_x..icon_x + icon_cols {
+                    let glyph = cell_at(&canvas, x, y).ch;
+                    if glyph != ' ' {
+                        visible += 1;
+                    }
+                    if glyph != ' ' && glyph != '▀' && glyph != '█' {
+                        crisp += 1;
+                    }
                 }
             }
+            assert!(
+                visible >= 10,
+                "block {block} on page {page} slot {slot} rendered too few icon cells"
+            );
+            assert!(
+                crisp > 0,
+                "block {block} on page {page} slot {slot} should use octant glyphs"
+            );
+            let ansi = canvas.to_ansi(false);
+            assert!(ansi.contains(def(block).name_zh));
+            assert!(ansi.contains(page_name));
+            assert_wide_invariants(&canvas);
         }
-        assert_eq!(icon_cells, 18);
+    }
+
+    let mut plain = test_canvas(cols, rows);
+    draw_inventory(&mut plain, None, None, HOTBARS[0][0], 0, 0, false);
+    let rect = slots[0];
+    for y in rect.y + 1..rect.y + 5 {
+        for x in rect.x + 2..rect.x + 9 {
+            let glyph = cell_at(&plain, x, y).ch;
+            assert!(glyph == '▀' || glyph == ' ');
+        }
     }
 }
 
@@ -696,24 +801,46 @@ fn command_hover_row_and_hit_rects_match() {
 }
 
 #[test]
-fn inventory_hit_rects_match_drawn_hover_slot() {
-    let slots = inventory_slot_rects(80, 24);
-    let rect = slots[13];
+fn inventory_hit_rects_match_drawn_hover_slot_and_tab() {
+    let cols = 160;
+    let rows = 45;
+    let slots = inventory_slot_rects(cols, rows);
+    let rect = slots[5];
     let center_x = rect.x + rect.w / 2;
     let center_y = rect.y + rect.h / 2;
     assert!(rect.contains(center_x, center_y));
     assert!(!rect.contains(rect.x - 1, center_y));
     assert!(!rect.contains(rect.x, rect.y + rect.h));
+    assert_eq!(inventory_slot_at(cols, rows, center_x, center_y), Some(5));
 
-    let mut canvas = test_canvas(80, 24);
-    draw_inventory(&mut canvas, Some(13), HOTBARS[0][0], 0, 0);
+    let mut canvas = test_canvas(cols, rows);
+    draw_inventory(&mut canvas, Some(5), None, HOTBARS[6][5], 6, 5, true);
     assert_eq!(cell_at(&canvas, rect.x, rect.y).bg, C_CREAM);
-    assert_eq!(cell_at(&canvas, rect.x + 7, rect.y + 2).bg, C_CREAM);
-    assert_eq!(cell_at(&canvas, rect.x + 3, rect.y + 3).bg, C_CREAM);
-    let info = def(HOTBARS[1][4]);
+    assert_eq!(
+        cell_at(&canvas, rect.x + rect.w - 2, rect.y + 2).bg,
+        C_CREAM
+    );
+    let info = def(HOTBARS[6][5]);
     let ansi = canvas.to_ansi(false);
     assert!(ansi.contains(info.name_zh));
-    assert!(ansi.contains(PAGE_NAMES[1]));
+    assert!(ansi.contains(PAGE_NAMES[6]));
+
+    let tabs = inventory_tab_rects(cols, rows);
+    let tab = tabs[4];
+    assert_eq!(
+        inventory_tab_at(cols, rows, tab.x + tab.w / 2, tab.y + 1),
+        Some(4)
+    );
+    assert_eq!(
+        inventory_tab_at(cols, rows, tab.x + tab.w / 2, tab.y + 5),
+        None
+    );
+    let mut tab_canvas = test_canvas(cols, rows);
+    draw_inventory(&mut tab_canvas, None, Some(2), HOTBARS[4][0], 4, 0, true);
+    let hovered_top = cell_at(&tab_canvas, tabs[2].x + 1, tabs[2].y + 1);
+    assert_eq!(hovered_top.bg, C_PANEL_HI);
+    assert_eq!(hovered_top.fg, C_GOLD);
+    assert_eq!(hovered_top.ch, '─');
 }
 
 #[test]
