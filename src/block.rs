@@ -324,6 +324,108 @@ pub const PAGE_NAMES: [&str; PALETTE_PAGES] = [
     "地表", "植被", "矿石", "晶体", "建筑", "装饰", "林木", "花草",
 ];
 
+/// Creative-inventory categories matching vanilla Minecraft's block tabs.
+/// Blocks may appear in more than one tab just like the vanilla creative
+/// inventory (logs, sandstone, snow, glowstone and sea lantern).
+pub const INVENTORY_TAB_COUNT: usize = 5;
+pub const INVENTORY_TAB_NAMES: [&str; INVENTORY_TAB_COUNT] =
+    ["建筑方块", "彩色方块", "自然方块", "功能方块", "红石方块"];
+
+pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
+    &[
+        LOG,
+        SPRUCE_LOG,
+        BIRCH_LOG,
+        JUNGLE_LOG,
+        ACACIA_LOG,
+        DARK_OAK_LOG,
+        PLANKS,
+        SPRUCE_PLANKS,
+        BIRCH_PLANKS,
+        STONE,
+        COBBLE,
+        MOSSY_COBBLE,
+        STONE_BRICKS,
+        MOSSY_STONE_BRICKS,
+        CRACKED_STONE_BRICKS,
+        CHISELED_STONE_BRICKS,
+        BRICK,
+        SANDSTONE,
+        RED_SANDSTONE,
+        ICE,
+        SNOW,
+        SEA_LANTERN,
+        COAL_BLOCK,
+        IRON_BLOCK,
+        GOLD_BLOCK,
+        DIAMOND_BLOCK,
+        EMERALD_BLOCK,
+        LAPIS_BLOCK,
+    ],
+    &[WHITE_WOOL, RED_WOOL, BLUE_WOOL, TERRACOTTA, GLASS],
+    &[
+        GRASS,
+        PODZOL,
+        DIRT,
+        CLAY,
+        GRAVEL,
+        SAND,
+        RED_SAND,
+        STONE,
+        ICE,
+        SNOW,
+        OBSIDIAN,
+        COAL_ORE,
+        IRON_ORE,
+        GOLD_ORE,
+        DIAMOND_ORE,
+        EMERALD_ORE,
+        LAPIS_ORE,
+        GLOWSTONE,
+        LOG,
+        SPRUCE_LOG,
+        BIRCH_LOG,
+        JUNGLE_LOG,
+        ACACIA_LOG,
+        DARK_OAK_LOG,
+        LEAVES,
+        PINE_LEAVES,
+        BIRCH_LEAVES,
+        JUNGLE_LEAVES,
+        ACACIA_LEAVES,
+        DARK_OAK_LEAVES,
+        SHORT_GRASS,
+        FERN,
+        DEAD_BUSH,
+        DANDELION,
+        POPPY,
+        CORNFLOWER,
+        OXEYE_DAISY,
+        RED_MUSHROOM,
+        BROWN_MUSHROOM,
+        CACTUS,
+        MOSS_BLOCK,
+        PUMPKIN,
+        SANDSTONE,
+        RED_SANDSTONE,
+    ],
+    &[CRAFTING_TABLE, FURNACE, BOOKSHELF, SEA_LANTERN, GLOWSTONE],
+    &[],
+];
+
+#[inline]
+pub fn inventory_tab_items(tab: usize) -> &'static [u8] {
+    INVENTORY_TABS.get(tab).copied().unwrap_or(&[])
+}
+
+#[inline]
+pub fn inventory_tab_for_block(block: u8) -> usize {
+    INVENTORY_TABS
+        .iter()
+        .position(|items| items.contains(&block))
+        .unwrap_or(0)
+}
+
 #[inline]
 pub fn def(id: u8) -> &'static BlockDef {
     DEFS.get(id as usize).unwrap_or(&DEFS[0])
@@ -424,6 +526,38 @@ mod tests {
         }
         assert_eq!(palette_block(7, 6), None);
         assert_eq!(palette_block(6, 0), Some(JUNGLE_LOG));
+
+        assert_eq!(INVENTORY_TAB_COUNT, 5);
+        assert_eq!(INVENTORY_TABS[0].len(), 28);
+        assert_eq!(INVENTORY_TABS[1].len(), 5);
+        assert_eq!(INVENTORY_TABS[2].len(), 44);
+        assert_eq!(INVENTORY_TABS[3].len(), 5);
+        assert_eq!(INVENTORY_TABS[4].len(), 0);
+        let mut tab_seen = std::collections::HashSet::new();
+        for items in INVENTORY_TABS {
+            assert!(items.len() <= 45);
+            let mut unique = std::collections::HashSet::new();
+            for &id in items {
+                assert!(is_valid_id(id) && id != AIR && id != WATER);
+                assert!(
+                    seen.contains(&id),
+                    "tab item {id} is not in the hotbar palette"
+                );
+                assert!(unique.insert(id), "duplicate block {id} within one tab");
+                tab_seen.insert(id);
+            }
+        }
+        assert_eq!(
+            tab_seen.len(),
+            seen.len(),
+            "every material belongs to a MC tab"
+        );
+        assert_eq!(inventory_tab_for_block(GRASS), 2);
+        assert_eq!(inventory_tab_for_block(LOG), 0);
+        assert_eq!(inventory_tab_for_block(WHITE_WOOL), 1);
+        assert_eq!(inventory_tab_for_block(FURNACE), 3);
+        assert_eq!(inventory_tab_for_block(JUNGLE_LEAVES), 2);
+        assert_eq!(inventory_tab_for_block(GLOWSTONE), 2);
     }
 
     #[test]

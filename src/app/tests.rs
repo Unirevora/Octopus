@@ -488,80 +488,131 @@ fn inventory_opens_with_e_and_mouse_click_selects_block() {
     assert!(app.cursor_hidden, "gameplay hides the pointer cursor");
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     assert!(matches!(app.mode, Mode::Inventory { .. }));
+    assert_eq!(app.inventory_tab, 2, "grass opens the Natural Blocks tab");
+    assert_eq!(app.inventory_cursor, 0);
     app.update(0.01);
     assert!(!app.cursor_hidden, "inventory releases the pointer cursor");
     let rects = overlays::inventory_slot_rects(120, 36);
-    let target = rects[3];
+    assert_eq!(rects.len(), 45);
+    let target = rects[10];
     click_at(
         &mut app,
         (target.x + target.w / 2) as u16,
         (target.y + target.h / 2) as u16,
     );
     assert_eq!(app.mode, Mode::Playing);
-    assert_eq!((app.page, app.slot), (0, 3));
-    assert_eq!(HOTBARS[0][3], crate::block::STONE);
+    assert_eq!(
+        (app.page, app.slot),
+        crate::commands::hotbar_position(crate::block::OBSIDIAN).unwrap()
+    );
+    assert_eq!(HOTBARS[app.page][app.slot], crate::block::OBSIDIAN);
 }
 
 #[test]
-fn inventory_tabs_switch_categories_and_select_later_pages() {
+fn inventory_tabs_switch_categories_and_move_grid_cursor() {
     let mut app = test_app();
     app.set_snapshot_view("play");
-    app.page = 2;
-    app.slot = 4;
+    app.viewport_rows = 24;
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 4);
+    assert_eq!(app.inventory_tab, 2);
+    assert_eq!(app.inventory_cursor, 0);
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.page, 3);
+    assert_eq!(app.inventory_tab, 3);
     assert!(matches!(app.mode, Mode::Inventory { .. }));
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.page, 4);
+    assert_eq!(
+        app.inventory_tab, 4,
+        "Redstone Blocks tab exists even when empty"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.inventory_tab, 4);
+    assert!(matches!(app.mode, Mode::Inventory { .. }));
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.inventory_tab, 0, "tabs wrap from Redstone to Building");
     app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
-    assert_eq!(app.page, 3);
-    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
-    assert_eq!(app.page, 2);
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.page, 3);
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert_eq!(app.page, 2);
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 5);
+    assert_eq!(app.inventory_tab, 4);
 
-    // 花草页只有 6 个槽位，切换过去时会跳过末尾空槽。
-    app.inventory_cursor = 8;
-    for expected_page in 3..=7 {
-        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(app.page, expected_page);
-    }
-    assert_eq!(app.inventory_cursor, 5);
+    app.select_inventory_tab(2);
+    assert_eq!(app.inventory_cursor, 0);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 1);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 10);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 28);
+    assert_eq!(
+        app.inventory_scroll, 1,
+        "cursor moving below the viewport scrolls rows"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 37);
+    assert_eq!(app.inventory_scroll, 2);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 27);
+
+    app.inventory_cursor = 43;
+    app.ensure_inventory_visible();
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.inventory_cursor, 0);
+    assert_eq!(app.inventory_scroll, 0);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 5);
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.inventory_cursor, 43);
+
+    // 1–9 selects the column in the cursor's row.
+    app.inventory_cursor = 10;
+    app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
     assert_eq!(app.mode, Mode::Playing);
-    assert_eq!((app.page, app.slot), (7, 5));
-    assert_eq!(HOTBARS[7][5], crate::block::BROWN_MUSHROOM);
+    assert_eq!(HOTBARS[app.page][app.slot], crate::block::COAL_ORE);
+    assert_eq!(
+        (app.page, app.slot),
+        crate::commands::hotbar_position(crate::block::COAL_ORE).unwrap()
+    );
 }
 
 #[test]
-fn inventory_mouse_wheel_switches_tabs() {
+fn inventory_mouse_wheel_switches_tabs_and_scrolls_compact_grid() {
     let mut app = test_app();
     app.set_snapshot_view("play");
+    app.viewport_rows = 45;
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    assert_eq!(app.inventory_tab, 2);
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.page, 1);
+    assert_eq!(app.inventory_tab, 3);
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.page, 2);
+    assert_eq!(app.inventory_tab, 4);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(app.inventory_tab, 0, "wheel wraps tabs when the grid fits");
     app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
-    assert_eq!(app.page, 1);
-    app.page = 0;
-    app.inventory_cursor = 4;
-    app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
-    assert_eq!(app.page, 7, "scrolling backwards wraps to the last tab");
-    assert_eq!(app.inventory_cursor, 4);
+    assert_eq!(app.inventory_tab, 4);
+    assert_eq!(app.page, 0, "inventory tabs do not mutate the hotbar page");
+
+    let mut compact = test_app();
+    compact.set_snapshot_view("play");
+    compact.viewport_cols = 80;
+    compact.viewport_rows = 24;
+    compact.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    assert_eq!(compact.inventory_tab, 2);
+    assert_eq!(compact.inventory_scroll, 0);
+    compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(
+        compact.inventory_tab, 2,
+        "overflowing tabs scroll instead of switching"
+    );
+    assert_eq!(compact.inventory_scroll, 1);
+    assert_eq!(compact.inventory_cursor, 9);
+    compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(compact.inventory_scroll, 2);
+    compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    assert_eq!(
+        compact.inventory_scroll, 2,
+        "scrolling clamps at the last row range"
+    );
+    compact.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    assert_eq!(compact.inventory_scroll, 0);
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.page, 0);
-    assert_eq!(app.inventory_cursor, 4);
+    assert_eq!(app.inventory_tab, 0);
 }
 
 #[test]
@@ -572,30 +623,53 @@ fn inventory_tabs_click_switch_pages_and_select_blocks() {
     app.viewport_rows = 36;
     app.update(0.01);
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    assert_eq!(app.inventory_tab, 2);
     let tabs = overlays::inventory_tab_rects(120, 36);
-    let hover_target = tabs[2];
+    let hover_target = tabs[1];
     app.handle_mouse(mouse(
         MouseEventKind::Moved,
         (hover_target.x + hover_target.w / 2) as u16,
         (hover_target.y + 1) as u16,
     ));
-    assert_eq!(app.inventory_hover_tab, Some(2));
+    assert_eq!(app.inventory_hover_tab, Some(1));
     app.handle_mouse(mouse(MouseEventKind::Moved, 1, 1));
     assert_eq!(app.inventory_hover_tab, None);
     let tab = tabs[3];
     click_at(&mut app, (tab.x + tab.w / 2) as u16, (tab.y + 1) as u16);
-    assert_eq!(app.page, 3);
+    assert_eq!(app.inventory_tab, 3);
+    assert_eq!(app.page, 0);
     assert!(matches!(app.mode, Mode::Inventory { .. }));
     let rects = overlays::inventory_slot_rects(120, 36);
-    let target = rects[2];
+    let target = rects[1];
     click_at(
         &mut app,
         (target.x + target.w / 2) as u16,
         (target.y + target.h / 2) as u16,
     );
     assert_eq!(app.mode, Mode::Playing);
-    assert_eq!((app.page, app.slot), (3, 2));
-    assert_eq!(HOTBARS[3][2], crate::block::LAPIS_BLOCK);
+    assert_eq!(HOTBARS[app.page][app.slot], crate::block::FURNACE);
+    assert_eq!(
+        (app.page, app.slot),
+        crate::commands::hotbar_position(crate::block::FURNACE).unwrap()
+    );
+
+    // Clicking an empty slot in the Redstone tab keeps the inventory open.
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    let tabs = overlays::inventory_tab_rects(120, 36);
+    let redstone = tabs[4];
+    click_at(
+        &mut app,
+        (redstone.x + redstone.w / 2) as u16,
+        (redstone.y + 1) as u16,
+    );
+    assert_eq!(app.inventory_tab, 4);
+    let empty_slot = overlays::inventory_slot_rects(120, 36)[0];
+    click_at(
+        &mut app,
+        (empty_slot.x + empty_slot.w / 2) as u16,
+        (empty_slot.y + empty_slot.h / 2) as u16,
+    );
+    assert!(matches!(app.mode, Mode::Inventory { .. }));
 }
 
 #[test]

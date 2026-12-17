@@ -1,4 +1,6 @@
-use crate::block::{def, is_environment_plant, palette_block, PAGE_NAMES, PALETTE_PAGES};
+use crate::block::{
+    def, inventory_tab_items, is_environment_plant, INVENTORY_TAB_COUNT, INVENTORY_TAB_NAMES,
+};
 use crate::screens::{
     best_octant, cube_pixels, draw_panel_shell, draw_rule, plant_pixels, C_AQUA, C_CORAL, C_CREAM,
     C_DIM, C_GOLD, C_INK, C_MINT, C_MUTED, C_PANEL, C_PANEL_HI, C_PANEL_ROW, C_RULE, C_SLOT_BOTTOM,
@@ -9,15 +11,17 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 const INVENTORY_PANEL_MIN_W: usize = 76;
-const INVENTORY_PANEL_MAX_W: usize = 124;
+const INVENTORY_PANEL_MAX_W: usize = 128;
 const INVENTORY_TAB_H: i32 = 2;
-const INVENTORY_BODY_H: i32 = 20;
-const INVENTORY_PANEL_H: i32 = INVENTORY_TAB_H + INVENTORY_BODY_H;
-const INVENTORY_TAB_MIN_W: i32 = 8;
-const INVENTORY_TAB_MAX_W: i32 = 14;
-const SLOTS_PER_PAGE: usize = 9;
-const SLOT_H: i32 = 5;
-const SLOT_ROW_OFFSET: i32 = 4;
+const INVENTORY_TAB_MIN_W: i32 = 12;
+const INVENTORY_TAB_MAX_W: i32 = 18;
+const GRID_COLS: usize = 9;
+const GRID_ROWS_WIDE: usize = 5;
+const GRID_ROWS_SHORT: usize = 3;
+const SLOT_H_LARGE: i32 = 5;
+const SLOT_H_COMPACT: i32 = 4;
+const DETAIL_H_LARGE: i32 = 6;
+const DETAIL_H_COMPACT: i32 = 4;
 
 const COMMAND_PANEL_H: i32 = 22;
 const COMMAND_PANEL_MIN_W: usize = 76;
@@ -228,33 +232,95 @@ fn sanitize_input_char(ch: char) -> char {
     }
 }
 
-fn inventory_slot_step(panel_w: i32) -> i32 {
-    let inner_w = (panel_w - 8).max(0);
-    ((inner_w + 1) / SLOTS_PER_PAGE as i32).clamp(7, 13)
+#[derive(Clone, Copy)]
+struct InventoryMetrics {
+    panel: Rect,
+    body_y: i32,
+    body_h: i32,
+    slot_w: i32,
+    step: i32,
+    slot_h: i32,
+    visible_rows: usize,
+    grid_x0: i32,
+    grid_y0: i32,
+    divider_y: i32,
+    detail_y: i32,
+    detail_h: i32,
 }
 
-pub fn inventory_panel_rect(cols: usize, rows: usize) -> Rect {
-    let panel_w = cols
-        .saturating_sub(8)
-        .clamp(INVENTORY_PANEL_MIN_W, INVENTORY_PANEL_MAX_W) as i32;
-    let x = (cols as i32 - panel_w) / 2;
-    let y = (rows as i32 - INVENTORY_PANEL_H) / 2;
-    Rect {
-        x,
-        y,
-        w: panel_w,
-        h: INVENTORY_PANEL_H,
+pub fn inventory_visible_rows(rows: usize) -> usize {
+    if rows >= 32 {
+        GRID_ROWS_WIDE
+    } else {
+        GRID_ROWS_SHORT
     }
 }
 
-pub fn inventory_tab_rects(cols: usize, rows: usize) -> [Rect; PALETTE_PAGES] {
-    let panel = inventory_panel_rect(cols, rows);
+pub fn inventory_scroll_limit(rows: usize, item_count: usize) -> usize {
+    item_count
+        .div_ceil(GRID_COLS)
+        .saturating_sub(inventory_visible_rows(rows))
+}
+
+fn inventory_metrics(cols: usize, rows: usize) -> InventoryMetrics {
+    let panel_w = cols
+        .saturating_sub(8)
+        .clamp(INVENTORY_PANEL_MIN_W, INVENTORY_PANEL_MAX_W) as i32;
+    let visible_rows = inventory_visible_rows(rows);
+    let large = rows >= 39;
+    let slot_h = if large { SLOT_H_LARGE } else { SLOT_H_COMPACT };
+    let detail_h = if large {
+        DETAIL_H_LARGE
+    } else {
+        DETAIL_H_COMPACT
+    };
+    let grid_h = slot_h * visible_rows as i32;
+    let body_h = 5 + grid_h + detail_h;
+    let panel_h = INVENTORY_TAB_H + body_h;
+    let x = (cols as i32 - panel_w) / 2;
+    let y = (rows as i32 - panel_h) / 2;
+    let body_y = y + INVENTORY_TAB_H;
+    let inner_w = (panel_w - 8).max(0);
+    let step = ((inner_w + 1) / GRID_COLS as i32).clamp(7, 13);
+    let slot_w = step - 1;
+    let grid_w = step * GRID_COLS as i32 - 1;
+    let grid_x0 = x + (panel_w - grid_w) / 2;
+    let grid_y0 = body_y + 3;
+    let divider_y = grid_y0 + grid_h;
+    InventoryMetrics {
+        panel: Rect {
+            x,
+            y,
+            w: panel_w,
+            h: panel_h,
+        },
+        body_y,
+        body_h,
+        slot_w,
+        step,
+        slot_h,
+        visible_rows,
+        grid_x0,
+        grid_y0,
+        divider_y,
+        detail_y: divider_y + 1,
+        detail_h,
+    }
+}
+
+pub fn inventory_panel_rect(cols: usize, rows: usize) -> Rect {
+    inventory_metrics(cols, rows).panel
+}
+
+pub fn inventory_tab_rects(cols: usize, rows: usize) -> [Rect; INVENTORY_TAB_COUNT] {
+    let metrics = inventory_metrics(cols, rows);
+    let panel = metrics.panel;
     let inner_w = (panel.w - 8).max(0);
-    let gaps = PALETTE_PAGES as i32 - 1;
-    let gap = i32::from(inner_w >= PALETTE_PAGES as i32 * INVENTORY_TAB_MIN_W + gaps);
-    let tab_w = ((inner_w - gap * gaps) / PALETTE_PAGES as i32)
+    let gaps = INVENTORY_TAB_COUNT as i32 - 1;
+    let gap = i32::from(inner_w >= INVENTORY_TAB_COUNT as i32 * INVENTORY_TAB_MIN_W + gaps);
+    let tab_w = ((inner_w - gap * gaps) / INVENTORY_TAB_COUNT as i32)
         .clamp(INVENTORY_TAB_MIN_W, INVENTORY_TAB_MAX_W);
-    let total = tab_w * PALETTE_PAGES as i32 + gap * gaps;
+    let total = tab_w * INVENTORY_TAB_COUNT as i32 + gap * gaps;
     let start_x = panel.x + (panel.w - total) / 2;
     std::array::from_fn(|index| Rect {
         x: start_x + index as i32 * (tab_w + gap),
@@ -264,19 +330,20 @@ pub fn inventory_tab_rects(cols: usize, rows: usize) -> [Rect; PALETTE_PAGES] {
     })
 }
 
-pub fn inventory_slot_rects(cols: usize, rows: usize) -> [Rect; SLOTS_PER_PAGE] {
-    let panel = inventory_panel_rect(cols, rows);
-    let step = inventory_slot_step(panel.w);
-    let slot_w = step - 1;
-    let grid_w = step * SLOTS_PER_PAGE as i32 - 1;
-    let x0 = panel.x + (panel.w - grid_w) / 2;
-    let y0 = panel.y + INVENTORY_TAB_H + SLOT_ROW_OFFSET;
-    std::array::from_fn(|index| Rect {
-        x: x0 + index as i32 * step,
-        y: y0,
-        w: slot_w,
-        h: SLOT_H,
-    })
+pub fn inventory_slot_rects(cols: usize, rows: usize) -> Vec<Rect> {
+    let metrics = inventory_metrics(cols, rows);
+    let mut rects = Vec::with_capacity(metrics.visible_rows * GRID_COLS);
+    for row in 0..metrics.visible_rows {
+        for col in 0..GRID_COLS {
+            rects.push(Rect {
+                x: metrics.grid_x0 + col as i32 * metrics.step,
+                y: metrics.grid_y0 + row as i32 * metrics.slot_h,
+                w: metrics.slot_w,
+                h: metrics.slot_h,
+            });
+        }
+    }
+    rects
 }
 
 pub fn inventory_tab_at(cols: usize, rows: usize, x: i32, y: i32) -> Option<usize> {
@@ -357,50 +424,83 @@ fn draw_inventory_tab(
     }
 }
 
-fn draw_inventory_preview_box(canvas: &mut Canvas, rect: Rect) {
-    canvas.fill_rect(rect.x, rect.y, rect.w, rect.h, C_PANEL_HI);
-    let border = Style::fg(C_RULE).with_bg(C_PANEL_HI);
-    for x in rect.x + 1..rect.x + rect.w - 1 {
-        canvas.set_cell(x, rect.y, '─', border);
-        canvas.set_cell(x, rect.y + rect.h - 1, '─', border);
-    }
-    for y in rect.y + 1..rect.y + rect.h - 1 {
-        canvas.set_cell(rect.x, y, '│', border);
-        canvas.set_cell(rect.x + rect.w - 1, y, '│', border);
-    }
-    canvas.set_cell(rect.x, rect.y, '╭', border);
-    canvas.set_cell(rect.x + rect.w - 1, rect.y, '╮', border);
-    canvas.set_cell(rect.x, rect.y + rect.h - 1, '╰', border);
-    canvas.set_cell(rect.x + rect.w - 1, rect.y + rect.h - 1, '╯', border);
+#[derive(Clone, Copy)]
+pub struct InventoryView {
+    pub hover: Option<usize>,
+    pub hover_tab: Option<usize>,
+    pub selected_block: u8,
+    pub tab: usize,
+    pub cursor: usize,
+    pub scroll_row: usize,
+    pub octant: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_inventory(
-    canvas: &mut Canvas,
-    hover: Option<usize>,
-    hover_tab: Option<usize>,
-    selected_block: u8,
-    page: usize,
-    slot: usize,
-    octant: bool,
-) {
+fn slot_icon_dims(block: u8, slot_w: i32, slot_h: i32) -> (usize, usize) {
+    let plant = is_environment_plant(block);
+    if slot_w >= 10 && slot_h >= 5 {
+        if plant {
+            (8, 4)
+        } else {
+            (7, 4)
+        }
+    } else if plant && slot_h >= 5 {
+        (6, 4)
+    } else if plant {
+        (6, 3)
+    } else {
+        (5, 3)
+    }
+}
+
+fn preview_icon_dims(block: u8, large: bool) -> (usize, usize) {
+    let plant = is_environment_plant(block);
+    if large {
+        if plant {
+            (12, 6)
+        } else {
+            (10, 6)
+        }
+    } else if plant {
+        (6, 3)
+    } else {
+        (5, 3)
+    }
+}
+
+pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
     let cols = canvas.width;
     let rows = canvas.height;
     let w = cols as i32;
     let h = rows as i32;
     canvas.shade_rect_pixels(0, 0, w, h, 0.46, C_INK, 0.56);
 
-    let panel = inventory_panel_rect(cols, rows);
+    let metrics = inventory_metrics(cols, rows);
+    let panel = metrics.panel;
     let tabs = inventory_tab_rects(cols, rows);
     let slots = inventory_slot_rects(cols, rows);
     let px = panel.x;
-    let py = panel.y;
-    let body_y = py + INVENTORY_TAB_H;
-    let page = page.min(PALETTE_PAGES - 1);
-    draw_panel_shell(canvas, px, body_y, panel.w, INVENTORY_BODY_H);
+    let body_y = metrics.body_y;
+    let tab = view.tab.min(INVENTORY_TAB_COUNT - 1);
+    let items = inventory_tab_items(tab);
+    let tab_name = INVENTORY_TAB_NAMES[tab];
+    let max_scroll = inventory_scroll_limit(rows, items.len());
+    let scroll_row = view.scroll_row.min(max_scroll);
+    draw_panel_shell(canvas, px, body_y, panel.w, metrics.body_h);
 
     canvas.put_text(px + 5, body_y + 1, "物品栏", Style::fg_bold(C_CREAM));
-    let indicator = format!("{}  {} / {}", PAGE_NAMES[page], page + 1, PALETTE_PAGES);
+    let total_rows = items.len().div_ceil(GRID_COLS);
+    let indicator = if items.is_empty() {
+        format!("{tab_name}  0 件")
+    } else if total_rows > metrics.visible_rows {
+        format!(
+            "{tab_name}  {}-{} / {} 行",
+            scroll_row + 1,
+            (scroll_row + metrics.visible_rows).min(total_rows),
+            total_rows
+        )
+    } else {
+        format!("{tab_name}  {} 件", items.len())
+    };
     let indicator_w = Canvas::text_width(&indicator) as i32;
     canvas.put_text(
         px + panel.w - 5 - indicator_w,
@@ -410,30 +510,33 @@ pub fn draw_inventory(
     );
     draw_rule(canvas, px + 3, body_y + 2, panel.w - 6, Style::fg(C_RULE));
 
-    for (index, tab) in tabs.iter().enumerate() {
+    for (index, tab_rect) in tabs.iter().enumerate() {
         draw_inventory_tab(
             canvas,
-            *tab,
-            PAGE_NAMES[index],
-            index == page,
-            hover_tab == Some(index),
+            *tab_rect,
+            INVENTORY_TAB_NAMES[index],
+            index == tab,
+            view.hover_tab == Some(index),
             body_y,
         );
     }
 
-    for (index, rect) in slots.iter().enumerate() {
+    let focus = view.hover.or(Some(view.cursor));
+    for (cell, rect) in slots.iter().enumerate() {
+        let col = cell % GRID_COLS;
+        let row = cell / GRID_COLS;
+        let item_index = (scroll_row + row) * GRID_COLS + col;
         let x = rect.x;
         let y = rect.y;
         let slot_w = rect.w;
-        let hovered = hover == Some(index);
-        let Some(block) = palette_block(page, index) else {
-            canvas.fill_rect(x, y, slot_w, SLOT_H, C_SLOT_BOTTOM);
-            if hovered {
-                canvas.fill_rect(x, y, slot_w, SLOT_H, C_PANEL_HI);
-            }
+        let slot_h = rect.h;
+        let Some(&block) = items.get(item_index) else {
+            canvas.fill_rect(x, y, slot_w, slot_h, C_SLOT_BOTTOM);
+            canvas.fill_rect(x, y, slot_w, 1, C_SLOT_TOP);
             continue;
         };
-        let equipped = slot.min(8) == index && block == selected_block;
+        let hovered = focus == Some(item_index);
+        let equipped = block == view.selected_block;
         let bg = if hovered {
             C_CREAM
         } else if equipped {
@@ -441,31 +544,27 @@ pub fn draw_inventory(
         } else {
             C_SLOT_BOTTOM
         };
-        canvas.fill_rect(x, y, slot_w, SLOT_H, bg);
+        canvas.fill_rect(x, y, slot_w, slot_h, bg);
         if equipped && !hovered {
-            canvas.fill_rect(x, y, 1, SLOT_H, C_CORAL);
-            canvas.fill_rect(x + slot_w - 1, y, 1, SLOT_H, C_CORAL);
+            canvas.fill_rect(x, y, 1, slot_h, C_CORAL);
+            canvas.fill_rect(x + slot_w - 1, y, 1, slot_h, C_CORAL);
         } else if !hovered {
             canvas.fill_rect(x, y, slot_w, 1, C_SLOT_TOP);
         }
-        let wide_slot = slot_w >= 10;
-        let (icon_cols, icon_rows) = if is_environment_plant(block) {
-            if wide_slot {
-                (8usize, 4usize)
-            } else {
-                (5, 3)
-            }
-        } else if wide_slot {
-            (7, 4)
-        } else {
-            (5, 3)
-        };
+        let (icon_cols, icon_rows) = slot_icon_dims(block, slot_w, slot_h);
         let icon_x = x + (slot_w - icon_cols as i32) / 2;
         let icon_y = y + 1;
         draw_block_art(
-            canvas, icon_x, icon_y, block, bg, icon_cols, icon_rows, octant,
+            canvas,
+            icon_x,
+            icon_y,
+            block,
+            bg,
+            icon_cols,
+            icon_rows,
+            view.octant,
         );
-        let digit = (index + 1).to_string();
+        let digit = (col + 1).to_string();
         let digit_style = if hovered {
             Style::fg_bold(C_INK).with_bg(bg)
         } else if equipped {
@@ -476,91 +575,111 @@ pub fn draw_inventory(
         canvas.put_text(x + 1, y, &digit, digit_style);
     }
 
-    let hovered_slot =
-        hover.filter(|&index| index < SLOTS_PER_PAGE && palette_block(page, index).is_some());
-    let equipped_slot = slot.min(SLOTS_PER_PAGE - 1);
-    let first_slot = (0..SLOTS_PER_PAGE)
-        .find(|&index| palette_block(page, index).is_some())
-        .unwrap_or(0);
-    let target_slot = hovered_slot
-        .or_else(|| palette_block(page, equipped_slot).map(|_| equipped_slot))
-        .unwrap_or(first_slot);
-    let target_block = palette_block(page, target_slot).unwrap_or(selected_block);
-    let info = def(target_block);
-    let is_equipped =
-        target_slot == equipped_slot && palette_block(page, target_slot) == Some(selected_block);
+    draw_rule(
+        canvas,
+        px + 3,
+        metrics.divider_y,
+        panel.w - 6,
+        Style::fg(C_RULE),
+    );
+    if items.is_empty() {
+        let message = format!("{tab_name}暂无方块");
+        let message_w = Canvas::text_width(&message) as i32;
+        let message_x = px + (panel.w - message_w) / 2;
+        let message_y = metrics.grid_y0 + (metrics.slot_h * metrics.visible_rows as i32) / 2;
+        canvas.fill_rect(message_x - 2, message_y, message_w + 4, 1, C_PANEL_ROW);
+        canvas.put_text(
+            message_x,
+            message_y,
+            &message,
+            Style::fg(C_MUTED).with_bg(C_PANEL_ROW),
+        );
+        return;
+    }
 
-    let preview = Rect {
-        x: px + 6,
-        y: body_y + 11,
-        w: 14,
-        h: 8,
-    };
-    draw_inventory_preview_box(canvas, preview);
-    let (preview_cols, preview_rows) = if is_environment_plant(target_block) {
-        (12usize, 6usize)
-    } else {
-        (10, 6)
-    };
+    let target_index = focus
+        .filter(|&index| index < items.len())
+        .or_else(|| items.iter().position(|&block| block == view.selected_block))
+        .unwrap_or(0);
+    let target_block = items[target_index];
+    let info = def(target_block);
+    let large = metrics.detail_h >= DETAIL_H_LARGE;
+    let preview_w = if large { 14 } else { 8 };
+    let preview_x = px + 5;
+    let preview_y = metrics.detail_y;
+    canvas.fill_rect(
+        preview_x,
+        preview_y,
+        preview_w,
+        metrics.detail_h,
+        C_PANEL_HI,
+    );
+    let (preview_cols, preview_rows) = preview_icon_dims(target_block, large);
     draw_block_art(
         canvas,
-        preview.x + (preview.w - preview_cols as i32) / 2,
-        preview.y + 1,
+        preview_x + (preview_w - preview_cols as i32) / 2,
+        preview_y + (metrics.detail_h - preview_rows as i32) / 2,
         target_block,
         C_PANEL_HI,
         preview_cols,
         preview_rows,
-        octant,
+        view.octant,
     );
 
-    let tx = preview.x + preview.w + 3;
+    let tx = preview_x + preview_w + 3;
     let right_x = px + panel.w - 6;
-    let status = if is_equipped {
+    let equipped = target_block == view.selected_block;
+    let status = if equipped {
         "已装备"
     } else {
         "点击选取"
     };
-    let status_style = if is_equipped {
+    let status_style = if equipped {
         Style::fg_bold(C_CORAL)
     } else {
         Style::fg_bold(C_AQUA)
     };
     let status_w = Canvas::text_width(status) as i32;
-    canvas.put_text(right_x - status_w, body_y + 11, status, status_style);
-    let slot_label = format!("槽位 {:02} / {:02}", target_slot + 1, SLOTS_PER_PAGE);
-    let slot_w = Canvas::text_width(&slot_label) as i32;
-    canvas.put_text(right_x - slot_w, body_y + 12, &slot_label, Style::fg(C_DIM));
-    let name_max_w = (right_x - 10 - tx).max(8);
-    canvas.put_text(tx, body_y + 11, info.name_zh, Style::fg_bold(C_CREAM));
+    canvas.put_text(right_x - status_w, preview_y, status, status_style);
+    let zh_w = Canvas::text_width(info.name_zh) as i32;
+    canvas.put_text(tx, preview_y, info.name_zh, Style::fg_bold(C_CREAM));
+    let en_max = (right_x - status_w - 3 - tx - zh_w - 2).max(6);
     draw_text_fitted(
         canvas,
-        tx,
-        body_y + 12,
-        name_max_w,
+        tx + zh_w + 2,
+        preview_y,
+        en_max,
         info.name_en,
         Style::fg(C_MUTED),
         true,
     );
+    let index_label = format!("第 {:02} / {:02} 件", target_index + 1, items.len());
+    let index_w = Canvas::text_width(&index_label) as i32;
+    canvas.put_text(
+        right_x - index_w,
+        preview_y + 1,
+        &index_label,
+        Style::fg(C_DIM),
+    );
     draw_spans(
         canvas,
         tx,
-        body_y + 14,
+        preview_y + 1,
         &[
             ("分组 ", Style::fg(C_DIM)),
-            (PAGE_NAMES[page], Style::fg_bold(C_GOLD)),
+            (tab_name, Style::fg_bold(C_GOLD)),
         ],
     );
-    let count = (0..SLOTS_PER_PAGE)
-        .filter(|&index| palette_block(page, index).is_some())
-        .count();
-    let count_label = format!("本页 {count} 种材料");
-    let count_w = Canvas::text_width(&count_label) as i32;
-    canvas.put_text(
-        right_x - count_w,
-        body_y + 14,
-        &count_label,
-        Style::fg(C_DIM),
-    );
+    let count_label = format!("本分类 {} 种材料", items.len());
+    canvas.put_text(tx, preview_y + 2, &count_label, Style::fg(C_DIM));
+    if large {
+        let hint = if max_scroll > 0 {
+            "Tab / 点击切换标签 · 滚轮或 PgUp/PgDn 翻行"
+        } else {
+            "Tab / 点击切换标签 · 方向键选格 · 1–9 选取当前行"
+        };
+        canvas.put_text(tx, preview_y + 4, hint, Style::fg(C_DIM));
+    }
 }
 
 pub fn settings_panel_rect(cols: usize, rows: usize) -> Rect {
