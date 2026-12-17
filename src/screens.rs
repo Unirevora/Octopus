@@ -1645,14 +1645,14 @@ pub fn draw_confirm_new(canvas: &mut Canvas, model: &ConfirmModel) {
 
 const HELP_ROWS: [(&str, &str); 9] = [
     ("移动", "W A S D  ·  Shift 疾跑 / 飞行下降"),
-    ("视角", "移动鼠标  ·  M 切换自由 / 拖拽"),
-    ("飞行", "双击 Space 或 G  ·  Space 升 / Shift 降"),
+    ("视角", "移动鼠标  ·  方向键"),
+    ("飞行", "双击 Space  ·  Space 升 / Shift 降"),
     ("跳跃 / 上浮", "Space"),
-    ("采掘 / 放置", "鼠标左 / 右键（可按住）  ·  F / R"),
+    ("采掘 / 放置", "鼠标左键采掘  ·  右键放置（可按住）"),
     ("选择方块", "1–9  ·  滚轮  ·  Tab 切换页"),
     ("物品栏 / 指令", "E 物品栏（Tab 切标签）  ·  / 指令"),
     ("时间 / 保存", "N 快进  ·  T 冻结  ·  F5 保存"),
-    ("菜单 / 设置", "Esc 暂停  ·  O 设置  ·  F2 音效  ·  F3 界面"),
+    ("菜单 / 设置", "Esc 暂停  ·  F2 音效  ·  F3 界面"),
 ];
 
 pub fn draw_help(canvas: &mut Canvas, return_label: &str) {

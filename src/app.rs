@@ -135,15 +135,6 @@ impl Toast {
     }
 }
 
-struct MouseDrag {
-    button: MouseButton,
-    last_x: u16,
-    last_y: u16,
-    accum_x: i32,
-    accum_y: i32,
-    dragged: bool,
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameProfile {
     pub render: RenderProfile,
@@ -214,13 +205,11 @@ pub struct App {
     save_status: Option<String>,
     held: HashSet<KeyCode>,
     modifiers: KeyModifiers,
-    mouse_drag: Option<MouseDrag>,
     held_mouse: Option<MouseButton>,
     edit_repeat_accum: f32,
     fps: f32,
     fps_limit: u32,
     glyphs: GlyphMode,
-    free_look: bool,
     last_mouse: Option<(u16, u16)>,
     recenter_guard_until: Option<Instant>,
     edge_steer: Option<(f32, f32)>,
@@ -393,13 +382,11 @@ impl App {
             save_status: None,
             held: HashSet::new(),
             modifiers: KeyModifiers::empty(),
-            mouse_drag: None,
             held_mouse: None,
             edit_repeat_accum: 0.0,
             fps: fps as f32,
             fps_limit: fps.clamp(15, 120),
             glyphs,
-            free_look: true,
             last_mouse: None,
             recenter_guard_until: None,
             edge_steer: None,
@@ -453,7 +440,6 @@ impl App {
     pub fn set_snapshot_view(&mut self, view: &str) {
         self.held.clear();
         self.modifiers = KeyModifiers::empty();
-        self.mouse_drag = None;
         self.toast = None;
         match view {
             "title" => {
@@ -653,7 +639,6 @@ impl App {
     fn clear_input(&mut self) {
         self.held.clear();
         self.modifiers = KeyModifiers::empty();
-        self.mouse_drag = None;
         self.last_mouse = None;
         self.recenter_guard_until = None;
         self.edge_steer = None;
@@ -928,7 +913,6 @@ impl App {
             self.last_mouse = None;
             self.recenter_guard_until = None;
             self.edge_steer = None;
-            self.mouse_drag = None;
             self.ui_mouse_down = None;
         }
     }
@@ -1053,7 +1037,6 @@ impl App {
         self.inventory_hover_tab = None;
         self.command_history.clear();
         self.command_history_pos = None;
-        self.free_look = true;
         self.title_note = "一片尚未留下足迹的大陆".to_string();
         self.dirty = true;
         self.has_played = true;
@@ -1096,10 +1079,6 @@ impl App {
         AppSignal::Continue
     }
 
-    fn do_break(&mut self) {
-        self.do_break_with_feedback(true);
-    }
-
     fn do_break_with_feedback(&mut self, announce: bool) {
         match break_block(&mut self.world, &self.player) {
             BreakOutcome::Broken {
@@ -1139,10 +1118,6 @@ impl App {
             BreakOutcome::Nothing => {}
         }
         self.refresh_target();
-    }
-
-    fn do_place(&mut self) {
-        self.do_place_with_feedback(true);
     }
 
     fn do_place_with_feedback(&mut self, announce: bool) {
@@ -1281,18 +1256,6 @@ impl App {
         }
     }
 
-    fn toggle_mouse_look(&mut self) {
-        self.free_look = !self.free_look;
-        self.mouse_drag = None;
-        self.last_mouse = None;
-        audio::play(Sound::UiToggle);
-        if self.free_look {
-            self.toast("自由视角", ToastTone::Info);
-        } else {
-            self.toast("拖拽视角", ToastTone::Info);
-        }
-    }
-
     fn rotate_view(&mut self, delta_x: i32, delta_y: i32) {
         self.player.yaw = (self.player.yaw + delta_x as f32 * 0.0105).rem_euclid(TAU);
         self.player.pitch = (self.player.pitch - delta_y as f32 * 0.020).clamp(-1.47, 1.47);
@@ -1303,7 +1266,7 @@ impl App {
         self.player.pitch = (self.player.pitch - delta_y * 0.0025).clamp(-1.47, 1.47);
     }
 
-    fn handle_free_look_move(&mut self, column: u16, row: u16) {
+    fn handle_mouse_look_move(&mut self, column: u16, row: u16) {
         let cols = self.viewport_cols.max(MIN_COLS) as i32;
         let rows = self.viewport_rows.max(MIN_ROWS) as i32;
         let center_x = cols / 2;
@@ -2206,15 +2169,10 @@ impl App {
                     }
                     KeyCode::Enter | KeyCode::Char(' ') if fresh => true,
                     KeyCode::Esc if fresh => return self.request_quit(),
-                    KeyCode::Char('h') | KeyCode::F(1) if fresh => {
+                    KeyCode::Char('h') if fresh => {
                         self.open_help(HelpFrom::Title);
                         false
                     }
-                    KeyCode::Char('n') if fresh => {
-                        self.title_selection = 1;
-                        true
-                    }
-                    KeyCode::Char('q') if fresh => return self.request_quit(),
                     _ => false,
                 };
                 if activate {
@@ -2235,7 +2193,7 @@ impl App {
                 match code {
                     KeyCode::Esc => self.open_paused(),
                     KeyCode::F(3) => self.hud_hidden = !self.hud_hidden,
-                    KeyCode::Char('h') | KeyCode::F(1) => self.open_help(HelpFrom::Playing),
+                    KeyCode::Char('h') => self.open_help(HelpFrom::Playing),
                     KeyCode::Char('/') | KeyCode::Char('／') | KeyCode::Char('、') => {
                         self.open_command()
                     }
@@ -2246,10 +2204,6 @@ impl App {
                             self.handle_space_tap();
                         }
                     }
-                    KeyCode::Char('f') => self.do_break(),
-                    KeyCode::Char('r') => self.do_place(),
-                    KeyCode::Char('g') => self.toggle_flying(),
-                    KeyCode::Char('m') => self.toggle_mouse_look(),
                     KeyCode::Tab => self.cycle_page(1),
                     KeyCode::BackTab => self.cycle_page(-1),
                     KeyCode::Char(c @ '1'..='9') => {
@@ -2284,12 +2238,8 @@ impl App {
                         audio::play(Sound::UiBack);
                         false
                     }
-                    KeyCode::Char('h') | KeyCode::F(1) if fresh => {
+                    KeyCode::Char('h') if fresh => {
                         self.open_help(HelpFrom::Paused);
-                        false
-                    }
-                    KeyCode::Char('o') if fresh => {
-                        self.open_settings(SettingsFrom::Paused);
                         false
                     }
                     KeyCode::F(5) if fresh => {
@@ -2304,10 +2254,8 @@ impl App {
             }
             Mode::Help { from } => {
                 if fresh
-                    && (matches!(
-                        code,
-                        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('h') | KeyCode::F(1)
-                    ) || (code == KeyCode::Char(' ') && from == HelpFrom::Title))
+                    && (matches!(code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('h'))
+                        || (code == KeyCode::Char(' ') && from == HelpFrom::Title))
                 {
                     self.close_help(from);
                 }
@@ -2634,58 +2582,16 @@ impl App {
                 button @ (MouseButton::Left | MouseButton::Right | MouseButton::Middle),
             ) => {
                 self.last_mouse = Some(pos);
-                self.mouse_drag = Some(MouseDrag {
-                    button,
-                    last_x: mouse.column,
-                    last_y: mouse.row,
-                    accum_x: 0,
-                    accum_y: 0,
-                    dragged: false,
-                });
-                if self.free_look && button != MouseButton::Middle {
+                if button != MouseButton::Middle {
                     self.begin_mouse_edit(button);
                 }
             }
-            MouseEventKind::Drag(button) => {
-                self.last_mouse = Some(pos);
-                let delta = if let Some(drag) = self.mouse_drag.as_mut() {
-                    if drag.button != button {
-                        None
-                    } else {
-                        let dx = mouse.column as i32 - drag.last_x as i32;
-                        let dy = mouse.row as i32 - drag.last_y as i32;
-                        drag.last_x = mouse.column;
-                        drag.last_y = mouse.row;
-                        drag.accum_x += dx;
-                        drag.accum_y += dy;
-                        if drag.accum_x.abs() + drag.accum_y.abs() >= 2 {
-                            drag.dragged = true;
-                        }
-                        Some((dx, dy))
-                    }
-                } else {
-                    None
-                };
-                if let Some((dx, dy)) = delta {
-                    self.rotate_view(dx, dy);
-                }
-            }
-            MouseEventKind::Moved => {
-                if self.free_look && self.mouse_drag.is_none() {
-                    self.handle_free_look_move(mouse.column, mouse.row);
-                } else {
-                    self.last_mouse = Some(pos);
-                }
+            MouseEventKind::Drag(_) | MouseEventKind::Moved => {
+                self.handle_mouse_look_move(mouse.column, mouse.row);
             }
             MouseEventKind::Up(button) => {
                 self.last_mouse = Some(pos);
                 self.stop_mouse_edit(button);
-                let Some(drag) = self.mouse_drag.take() else {
-                    return;
-                };
-                if drag.button == button && !drag.dragged && !self.free_look {
-                    self.trigger_mouse_edit(button, true);
-                }
             }
             _ => {}
         }
@@ -2698,7 +2604,6 @@ impl App {
         self.hud_idle = 0.0;
         match event {
             pointer::PointerEvent::Cancel => {
-                self.mouse_drag = None;
                 self.held_mouse = None;
                 self.edit_repeat_accum = 0.0;
                 self.held.clear();
@@ -2710,16 +2615,7 @@ impl App {
             pointer::PointerEvent::Motion { dx, dy } => {
                 let dx = dx.clamp(-2048, 2048);
                 let dy = dy.clamp(-2048, 2048);
-                if let Some(drag) = self.mouse_drag.as_mut() {
-                    drag.accum_x = drag.accum_x.saturating_add(dx.abs());
-                    drag.accum_y = drag.accum_y.saturating_add(dy.abs());
-                    if drag.accum_x + drag.accum_y >= 2 {
-                        drag.dragged = true;
-                    }
-                }
-                if self.free_look || self.mouse_drag.is_some() {
-                    self.rotate_view_by_counts(dx as f32, dy as f32);
-                }
+                self.rotate_view_by_counts(dx as f32, dy as f32);
             }
             pointer::PointerEvent::Down(button) => {
                 self.handle_playing_mouse(MouseEvent {
@@ -2820,12 +2716,9 @@ impl App {
             if look_y != 0.0 {
                 self.player.pitch = (self.player.pitch + look_y * 1.65 * dt).clamp(-1.47, 1.47);
             }
-            if self.free_look && self.mouse_drag.is_none() {
-                if let Some((steer_x, steer_y)) = self.edge_steer {
-                    self.player.yaw = (self.player.yaw + steer_x * 2.1 * dt).rem_euclid(TAU);
-                    self.player.pitch =
-                        (self.player.pitch - steer_y * 1.45 * dt).clamp(-1.47, 1.47);
-                }
+            if let Some((steer_x, steer_y)) = self.edge_steer {
+                self.player.yaw = (self.player.yaw + steer_x * 2.1 * dt).rem_euclid(TAU);
+                self.player.pitch = (self.player.pitch - steer_y * 1.45 * dt).clamp(-1.47, 1.47);
             }
             let shift = resolve_shift(pointer::physical_shift_down(), self.modifiers);
             let input = MoveInput {

@@ -59,7 +59,7 @@ fn hud_toggle_keeps_warning_messages_and_resets_on_input() {
 }
 
 #[test]
-fn free_mouse_look_turns_without_buttons_and_has_edge_fallback() {
+fn mouse_look_is_always_active_and_has_edge_fallback() {
     let mut app = test_app();
     app.set_snapshot_view("play");
     app.viewport_cols = 120;
@@ -77,12 +77,11 @@ fn free_mouse_look_turns_without_buttons_and_has_edge_fallback() {
     assert!((app.player.pitch - (pitch0 + 2.0 * 0.020)).abs() < 1e-5);
 
     let yaw_before_drag = app.player.yaw;
-    let placed_before = app.placed;
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Right), 60, 18));
     app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Right), 63, 18));
     app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Right), 63, 18));
     assert!((app.player.yaw - (yaw_before_drag + 3.0 * 0.0105)).abs() < 1e-5);
-    assert_eq!(app.placed, placed_before, "a drag must not place a block");
+    assert!(app.held_mouse.is_none(), "releasing stops held editing");
 
     // Without Win32 recentering (as in tests/non-Windows), reaching an edge steers continuously.
     app.handle_mouse(mouse(MouseEventKind::Moved, 119, 18));
@@ -103,34 +102,63 @@ fn free_mouse_look_turns_without_buttons_and_has_edge_fallback() {
 }
 
 #[test]
-fn mouse_look_toggle_and_click_edit_stay_separate() {
+fn removed_legacy_shortcuts_are_inert_and_edits_use_mouse() {
     let mut app = test_app();
     app.set_snapshot_view("play");
-    assert!(app.free_look);
-    let signal = app.handle_key(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT));
-    assert_eq!(signal, AppSignal::Continue);
-    assert!(!app.free_look);
-    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
-    assert!(app.free_look);
+    app.viewport_cols = 120;
+    app.viewport_rows = 36;
 
     app.last_mouse = Some((40, 10));
     let yaw_before = app.player.yaw;
+    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
     app.handle_mouse(mouse(MouseEventKind::Moved, 43, 10));
     assert!(app.player.yaw > yaw_before);
 
-    app.viewport_cols = 120;
-    app.viewport_rows = 36;
-    app.last_mouse = None;
-    app.mouse_drag = Some(MouseDrag {
-        button: MouseButton::Left,
-        last_x: 50,
-        last_y: 15,
-        accum_x: 0,
-        accum_y: 0,
-        dragged: false,
-    });
-    app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 50, 15));
-    assert!(app.mouse_drag.is_none());
+    assert!(!app.player.flying);
+    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+    assert!(!app.player.flying, "G no longer toggles flight");
+
+    aim_at_edit_blocks(&mut app, &[(80, 56, 78), (80, 56, 79)]);
+    let (mined, placed) = (app.mined, app.placed);
+    app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    assert_eq!(
+        (app.mined, app.placed),
+        (mined, placed),
+        "F/R no longer edit blocks"
+    );
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Left));
+    assert_eq!(app.mined, mined + 1);
+    app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Left));
+
+    app.handle_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Playing, "F1 is no longer a help alias");
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+    assert!(matches!(app.mode, Mode::Help { .. }));
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Playing);
+
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Paused);
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert_eq!(
+        app.mode,
+        Mode::Paused,
+        "O no longer opens settings directly"
+    );
+
+    app.set_snapshot_view("title");
+    let selection = app.title_selection;
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
+        AppSignal::Continue,
+        "Q no longer quits from the title screen"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+    assert_eq!(
+        app.title_selection, selection,
+        "N no longer jumps to New World"
+    );
 }
 
 #[test]
