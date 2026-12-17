@@ -141,8 +141,29 @@ fn material_of(block_id: u8) -> Material {
         LEAVES | PINE_LEAVES | BIRCH_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES | DARK_OAK_LEAVES
         | CACTUS | MOSS_BLOCK => Material::Leaf,
         SAND | RED_SAND | GRAVEL | CLAY => Material::Sand,
-        SNOW | WHITE_WOOL | RED_WOOL | BLUE_WOOL => Material::Snow,
-        GLASS | GLOWSTONE | ICE | SEA_LANTERN => Material::Glass,
+        SNOW | WHITE_WOOL | RED_WOOL | BLUE_WOOL | ORANGE_WOOL | MAGENTA_WOOL | LIGHT_BLUE_WOOL
+        | YELLOW_WOOL | LIME_WOOL | PINK_WOOL | GRAY_WOOL | LIGHT_GRAY_WOOL | CYAN_WOOL
+        | PURPLE_WOOL | BROWN_WOOL | GREEN_WOOL | BLACK_WOOL => Material::Snow,
+        GLASS
+        | GLOWSTONE
+        | ICE
+        | SEA_LANTERN
+        | WHITE_STAINED_GLASS
+        | ORANGE_STAINED_GLASS
+        | MAGENTA_STAINED_GLASS
+        | LIGHT_BLUE_STAINED_GLASS
+        | YELLOW_STAINED_GLASS
+        | LIME_STAINED_GLASS
+        | PINK_STAINED_GLASS
+        | GRAY_STAINED_GLASS
+        | LIGHT_GRAY_STAINED_GLASS
+        | CYAN_STAINED_GLASS
+        | PURPLE_STAINED_GLASS
+        | BLUE_STAINED_GLASS
+        | BROWN_STAINED_GLASS
+        | GREEN_STAINED_GLASS
+        | RED_STAINED_GLASS
+        | BLACK_STAINED_GLASS => Material::Glass,
         id if is_environment_plant(id) => Material::Leaf,
         _ => Material::Earth,
     }
@@ -1430,6 +1451,45 @@ mod tests {
         assert_eq!(material_of(SNOW), Material::Snow);
         assert_eq!(material_of(GLASS), Material::Glass);
         assert_eq!(material_of(WHITE_WOOL), Material::Snow);
+        assert_eq!(material_of(RED_WOOL), Material::Snow);
+        assert_eq!(material_of(BLUE_WOOL), Material::Snow);
+        for id in [
+            ORANGE_WOOL,
+            MAGENTA_WOOL,
+            LIGHT_BLUE_WOOL,
+            YELLOW_WOOL,
+            LIME_WOOL,
+            PINK_WOOL,
+            GRAY_WOOL,
+            LIGHT_GRAY_WOOL,
+            CYAN_WOOL,
+            PURPLE_WOOL,
+            BROWN_WOOL,
+            GREEN_WOOL,
+            BLACK_WOOL,
+        ] {
+            assert_eq!(material_of(id), Material::Snow, "wool block {id}");
+        }
+        for id in [
+            WHITE_STAINED_GLASS,
+            ORANGE_STAINED_GLASS,
+            MAGENTA_STAINED_GLASS,
+            LIGHT_BLUE_STAINED_GLASS,
+            YELLOW_STAINED_GLASS,
+            LIME_STAINED_GLASS,
+            PINK_STAINED_GLASS,
+            GRAY_STAINED_GLASS,
+            LIGHT_GRAY_STAINED_GLASS,
+            CYAN_STAINED_GLASS,
+            PURPLE_STAINED_GLASS,
+            BLUE_STAINED_GLASS,
+            BROWN_STAINED_GLASS,
+            GREEN_STAINED_GLASS,
+            RED_STAINED_GLASS,
+            BLACK_STAINED_GLASS,
+        ] {
+            assert_eq!(material_of(id), Material::Glass, "stained glass block {id}");
+        }
         assert_eq!(material_of(COAL_ORE), Material::Stone);
         assert_eq!(material_of(JUNGLE_LOG), Material::Wood);
         assert_eq!(material_of(ACACIA_LOG), Material::Wood);

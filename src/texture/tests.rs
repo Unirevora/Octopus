@@ -642,6 +642,93 @@ fn glass_ice_and_water_respect_alpha_contracts() {
 }
 
 #[test]
+fn colored_wools_and_stained_glass_cover_all_dye_colors() {
+    let wools = [
+        WHITE_WOOL,
+        ORANGE_WOOL,
+        MAGENTA_WOOL,
+        LIGHT_BLUE_WOOL,
+        YELLOW_WOOL,
+        LIME_WOOL,
+        PINK_WOOL,
+        GRAY_WOOL,
+        LIGHT_GRAY_WOOL,
+        CYAN_WOOL,
+        PURPLE_WOOL,
+        BLUE_WOOL,
+        BROWN_WOOL,
+        GREEN_WOOL,
+        RED_WOOL,
+        BLACK_WOOL,
+    ];
+    let glass = [
+        WHITE_STAINED_GLASS,
+        ORANGE_STAINED_GLASS,
+        MAGENTA_STAINED_GLASS,
+        LIGHT_BLUE_STAINED_GLASS,
+        YELLOW_STAINED_GLASS,
+        LIME_STAINED_GLASS,
+        PINK_STAINED_GLASS,
+        GRAY_STAINED_GLASS,
+        LIGHT_GRAY_STAINED_GLASS,
+        CYAN_STAINED_GLASS,
+        PURPLE_STAINED_GLASS,
+        BLUE_STAINED_GLASS,
+        BROWN_STAINED_GLASS,
+        GREEN_STAINED_GLASS,
+        RED_STAINED_GLASS,
+        BLACK_STAINED_GLASS,
+    ];
+    let mut wool_means = Vec::new();
+    for block in wools {
+        let texels = grid_texels(block, SIDE_Z, 0, 0, 0);
+        assert!(texels.iter().all(|t| t.alpha == 1.0));
+        assert!(texels
+            .iter()
+            .all(|t| { t.color.x.is_finite() && t.color.y.is_finite() && t.color.z.is_finite() }));
+        wool_means.push(mean_color(&grid_colors(block, SIDE_Z, 0, 0, 0)));
+    }
+    for (a, colors_a) in wool_means.iter().enumerate() {
+        for colors_b in wool_means.iter().skip(a + 1) {
+            let diff = ((colors_a.x - colors_b.x).abs()
+                + (colors_a.y - colors_b.y).abs()
+                + (colors_a.z - colors_b.z).abs())
+                / 3.0;
+            assert!(diff > 0.015, "wool colors are too similar: {diff}");
+        }
+    }
+
+    let mut glass_means = Vec::new();
+    for block in glass {
+        let texels = grid_texels(block, SIDE_Z, 0, 0, 0);
+        let body = texels
+            .iter()
+            .filter(|t| (0.22..=0.34).contains(&t.alpha))
+            .count();
+        let frame_or_glint = texels
+            .iter()
+            .filter(|t| (0.54..=0.77).contains(&t.alpha))
+            .count();
+        assert!(body >= 180, "stained glass {block} body count {body}");
+        assert!(
+            frame_or_glint >= 65,
+            "stained glass {block} frame/glint count {frame_or_glint}"
+        );
+        assert_eq!(body + frame_or_glint, texels.len());
+        glass_means.push(mean_color(&grid_colors(block, SIDE_Z, 0, 0, 0)));
+    }
+    for (a, colors_a) in glass_means.iter().enumerate() {
+        for colors_b in glass_means.iter().skip(a + 1) {
+            let diff = ((colors_a.x - colors_b.x).abs()
+                + (colors_a.y - colors_b.y).abs()
+                + (colors_a.z - colors_b.z).abs())
+                / 3.0;
+            assert!(diff > 0.015, "stained glass colors are too similar: {diff}");
+        }
+    }
+}
+
+#[test]
 fn glowstone_water_and_sea_lantern_are_bright_and_recognizable() {
     let glow = grid_colors(GLOWSTONE, SIDE_Z, 0, 0, 0);
     for &c in &glow {
@@ -758,7 +845,7 @@ fn ui_outputs_are_finite_consistent_and_palette_controlled() {
         ICE,
     ];
     for block in 1..COUNT {
-        if !transparent.contains(&block) {
+        if !transparent.contains(&block) && !is_stained_glass(block) {
             for t in grid_texels(block, SIDE_Z, 2, -1, 5) {
                 assert_eq!(t.alpha, 1.0);
                 assert_finite_in_range(t.color);
@@ -897,5 +984,5 @@ fn all_texture_pixels_match_pinned_fnv_hash() {
             }
         }
     }
-    assert_eq!(hash, 0xb1de_8761_ca6d_e81f);
+    assert_eq!(hash, 0x7f30_a2a0_c35a_02ef);
 }

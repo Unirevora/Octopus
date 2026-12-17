@@ -70,12 +70,51 @@ pub const OXEYE_DAISY: u8 = 68;
 pub const RED_MUSHROOM: u8 = 69;
 pub const BROWN_MUSHROOM: u8 = 70;
 pub const DEAD_BUSH: u8 = 71;
-pub const BLOCK_COUNT: u8 = 72;
+pub const ORANGE_WOOL: u8 = 72;
+pub const MAGENTA_WOOL: u8 = 73;
+pub const LIGHT_BLUE_WOOL: u8 = 74;
+pub const YELLOW_WOOL: u8 = 75;
+pub const LIME_WOOL: u8 = 76;
+pub const PINK_WOOL: u8 = 77;
+pub const GRAY_WOOL: u8 = 78;
+pub const LIGHT_GRAY_WOOL: u8 = 79;
+pub const CYAN_WOOL: u8 = 80;
+pub const PURPLE_WOOL: u8 = 81;
+pub const BROWN_WOOL: u8 = 82;
+pub const GREEN_WOOL: u8 = 83;
+pub const BLACK_WOOL: u8 = 84;
+pub const WHITE_STAINED_GLASS: u8 = 85;
+pub const ORANGE_STAINED_GLASS: u8 = 86;
+pub const MAGENTA_STAINED_GLASS: u8 = 87;
+pub const LIGHT_BLUE_STAINED_GLASS: u8 = 88;
+pub const YELLOW_STAINED_GLASS: u8 = 89;
+pub const LIME_STAINED_GLASS: u8 = 90;
+pub const PINK_STAINED_GLASS: u8 = 91;
+pub const GRAY_STAINED_GLASS: u8 = 92;
+pub const LIGHT_GRAY_STAINED_GLASS: u8 = 93;
+pub const CYAN_STAINED_GLASS: u8 = 94;
+pub const PURPLE_STAINED_GLASS: u8 = 95;
+pub const BLUE_STAINED_GLASS: u8 = 96;
+pub const BROWN_STAINED_GLASS: u8 = 97;
+pub const GREEN_STAINED_GLASS: u8 = 98;
+pub const RED_STAINED_GLASS: u8 = 99;
+pub const BLACK_STAINED_GLASS: u8 = 100;
+pub const BLOCK_COUNT: u8 = 101;
 pub const EMPTY_SLOT: u8 = u8::MAX;
 
 #[inline]
 pub const fn is_environment_plant(id: u8) -> bool {
     id >= SHORT_GRASS && id <= DEAD_BUSH
+}
+
+#[inline]
+pub const fn is_stained_glass(id: u8) -> bool {
+    id >= WHITE_STAINED_GLASS && id <= BLACK_STAINED_GLASS
+}
+
+#[inline]
+pub const fn is_glass(id: u8) -> bool {
+    id == GLASS || is_stained_glass(id)
 }
 
 pub const LIGHT_TRANSPARENT: u8 = 0;
@@ -101,7 +140,7 @@ const fn build_light_classes() -> [u8; 256] {
                     | DARK_OAK_LEAVES
             ) {
                 table[index] = LIGHT_FOLIAGE;
-            } else if !matches!(block, AIR | GLASS | WATER | ICE) {
+            } else if !matches!(block, AIR | WATER | ICE) && !is_glass(block) {
                 table[index] = if is_environment_plant(block) {
                     LIGHT_TRANSPARENT
                 } else {
@@ -233,9 +272,150 @@ pub static DEFS: [BlockDef; BLOCK_COUNT as usize] = [
         0.0,
     ),
     make_def(DEAD_BUSH, "枯萎灌木", "DEAD BUSH", false, false, 0.0),
+    solid!(ORANGE_WOOL, "橙色羊毛", "ORANGE WOOL"),
+    solid!(MAGENTA_WOOL, "品红色羊毛", "MAGENTA WOOL"),
+    solid!(LIGHT_BLUE_WOOL, "淡蓝色羊毛", "LIGHT BLUE WOOL"),
+    solid!(YELLOW_WOOL, "黄色羊毛", "YELLOW WOOL"),
+    solid!(LIME_WOOL, "黄绿色羊毛", "LIME WOOL"),
+    solid!(PINK_WOOL, "粉红色羊毛", "PINK WOOL"),
+    solid!(GRAY_WOOL, "灰色羊毛", "GRAY WOOL"),
+    solid!(LIGHT_GRAY_WOOL, "淡灰色羊毛", "LIGHT GRAY WOOL"),
+    solid!(CYAN_WOOL, "青色羊毛", "CYAN WOOL"),
+    solid!(PURPLE_WOOL, "紫色羊毛", "PURPLE WOOL"),
+    solid!(BROWN_WOOL, "棕色羊毛", "BROWN WOOL"),
+    solid!(GREEN_WOOL, "绿色羊毛", "GREEN WOOL"),
+    solid!(BLACK_WOOL, "黑色羊毛", "BLACK WOOL"),
+    make_def(
+        WHITE_STAINED_GLASS,
+        "白色染色玻璃",
+        "WHITE STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        ORANGE_STAINED_GLASS,
+        "橙色染色玻璃",
+        "ORANGE STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        MAGENTA_STAINED_GLASS,
+        "品红色染色玻璃",
+        "MAGENTA STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        LIGHT_BLUE_STAINED_GLASS,
+        "淡蓝色染色玻璃",
+        "LIGHT BLUE STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        YELLOW_STAINED_GLASS,
+        "黄色染色玻璃",
+        "YELLOW STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        LIME_STAINED_GLASS,
+        "黄绿色染色玻璃",
+        "LIME STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        PINK_STAINED_GLASS,
+        "粉红色染色玻璃",
+        "PINK STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        GRAY_STAINED_GLASS,
+        "灰色染色玻璃",
+        "GRAY STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        LIGHT_GRAY_STAINED_GLASS,
+        "淡灰色染色玻璃",
+        "LIGHT GRAY STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        CYAN_STAINED_GLASS,
+        "青色染色玻璃",
+        "CYAN STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        PURPLE_STAINED_GLASS,
+        "紫色染色玻璃",
+        "PURPLE STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        BLUE_STAINED_GLASS,
+        "蓝色染色玻璃",
+        "BLUE STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        BROWN_STAINED_GLASS,
+        "棕色染色玻璃",
+        "BROWN STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        GREEN_STAINED_GLASS,
+        "绿色染色玻璃",
+        "GREEN STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        RED_STAINED_GLASS,
+        "红色染色玻璃",
+        "RED STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
+    make_def(
+        BLACK_STAINED_GLASS,
+        "黑色染色玻璃",
+        "BLACK STAINED GLASS",
+        true,
+        false,
+        0.0,
+    ),
 ];
 
-pub const PALETTE_PAGES: usize = 8;
+pub const PALETTE_PAGES: usize = 12;
 
 pub const HOTBARS: [[u8; 9]; PALETTE_PAGES] = [
     [
@@ -318,18 +498,73 @@ pub const HOTBARS: [[u8; 9]; PALETTE_PAGES] = [
         EMPTY_SLOT,
         EMPTY_SLOT,
     ],
+    [
+        ORANGE_WOOL,
+        MAGENTA_WOOL,
+        LIGHT_BLUE_WOOL,
+        YELLOW_WOOL,
+        LIME_WOOL,
+        PINK_WOOL,
+        GRAY_WOOL,
+        LIGHT_GRAY_WOOL,
+        CYAN_WOOL,
+    ],
+    [
+        PURPLE_WOOL,
+        BROWN_WOOL,
+        GREEN_WOOL,
+        BLACK_WOOL,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+    ],
+    [
+        WHITE_STAINED_GLASS,
+        ORANGE_STAINED_GLASS,
+        MAGENTA_STAINED_GLASS,
+        LIGHT_BLUE_STAINED_GLASS,
+        YELLOW_STAINED_GLASS,
+        LIME_STAINED_GLASS,
+        PINK_STAINED_GLASS,
+        GRAY_STAINED_GLASS,
+        LIGHT_GRAY_STAINED_GLASS,
+    ],
+    [
+        CYAN_STAINED_GLASS,
+        PURPLE_STAINED_GLASS,
+        BLUE_STAINED_GLASS,
+        BROWN_STAINED_GLASS,
+        GREEN_STAINED_GLASS,
+        RED_STAINED_GLASS,
+        BLACK_STAINED_GLASS,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+    ],
 ];
 
 pub const PAGE_NAMES: [&str; PALETTE_PAGES] = [
-    "地表", "植被", "矿石", "晶体", "建筑", "装饰", "林木", "花草",
+    "地表",
+    "植被",
+    "矿石",
+    "晶体",
+    "建筑",
+    "装饰",
+    "林木",
+    "花草",
+    "羊毛",
+    "羊毛",
+    "染色玻璃",
+    "染色玻璃",
 ];
 
 /// Creative-inventory categories matching vanilla Minecraft's block tabs.
 /// Blocks may appear in more than one tab just like the vanilla creative
 /// inventory (logs, sandstone, snow, glowstone and sea lantern).
-pub const INVENTORY_TAB_COUNT: usize = 5;
+pub const INVENTORY_TAB_COUNT: usize = 4;
 pub const INVENTORY_TAB_NAMES: [&str; INVENTORY_TAB_COUNT] =
-    ["建筑方块", "彩色方块", "自然方块", "功能方块", "红石方块"];
+    ["建筑方块", "彩色方块", "自然方块", "功能方块"];
 
 pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
     &[
@@ -362,7 +597,42 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         EMERALD_BLOCK,
         LAPIS_BLOCK,
     ],
-    &[WHITE_WOOL, RED_WOOL, BLUE_WOOL, TERRACOTTA, GLASS],
+    &[
+        WHITE_WOOL,
+        ORANGE_WOOL,
+        MAGENTA_WOOL,
+        LIGHT_BLUE_WOOL,
+        YELLOW_WOOL,
+        LIME_WOOL,
+        PINK_WOOL,
+        GRAY_WOOL,
+        LIGHT_GRAY_WOOL,
+        CYAN_WOOL,
+        PURPLE_WOOL,
+        BLUE_WOOL,
+        BROWN_WOOL,
+        GREEN_WOOL,
+        RED_WOOL,
+        BLACK_WOOL,
+        WHITE_STAINED_GLASS,
+        ORANGE_STAINED_GLASS,
+        MAGENTA_STAINED_GLASS,
+        LIGHT_BLUE_STAINED_GLASS,
+        YELLOW_STAINED_GLASS,
+        LIME_STAINED_GLASS,
+        PINK_STAINED_GLASS,
+        GRAY_STAINED_GLASS,
+        LIGHT_GRAY_STAINED_GLASS,
+        CYAN_STAINED_GLASS,
+        PURPLE_STAINED_GLASS,
+        BLUE_STAINED_GLASS,
+        BROWN_STAINED_GLASS,
+        GREEN_STAINED_GLASS,
+        RED_STAINED_GLASS,
+        BLACK_STAINED_GLASS,
+        TERRACOTTA,
+        GLASS,
+    ],
     &[
         GRASS,
         PODZOL,
@@ -410,7 +680,6 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         RED_SANDSTONE,
     ],
     &[CRAFTING_TABLE, FURNACE, BOOKSHELF, SEA_LANTERN, GLOWSTONE],
-    &[],
 ];
 
 #[inline]
@@ -438,7 +707,10 @@ pub fn is_solid(id: u8) -> bool {
 
 #[inline]
 pub fn blocks_light(id: u8) -> bool {
-    id < BLOCK_COUNT && !is_environment_plant(id) && !matches!(id, AIR | GLASS | WATER | ICE)
+    id < BLOCK_COUNT
+        && !is_environment_plant(id)
+        && !matches!(id, AIR | WATER | ICE)
+        && !is_glass(id)
 }
 
 #[inline]
@@ -480,11 +752,23 @@ mod tests {
         assert!(!is_solid(WATER));
         assert!(!is_targetable(WATER));
         assert!(is_solid(GLASS));
+        assert!(is_solid(ORANGE_WOOL));
+        assert!(is_solid(WHITE_STAINED_GLASS));
+        assert!(is_solid(BLACK_STAINED_GLASS));
         assert!(!is_solid(SHORT_GRASS));
         assert!(is_targetable(POPPY));
         assert!(is_environment_plant(FERN));
         assert!(!is_environment_plant(JUNGLE_LEAVES));
         assert!(!blocks_light(DEAD_BUSH));
+        assert!(blocks_light(ORANGE_WOOL));
+        for id in WHITE_STAINED_GLASS..=BLACK_STAINED_GLASS {
+            assert!(is_stained_glass(id));
+            assert!(is_glass(id));
+            assert!(!blocks_light(id));
+        }
+        assert!(is_glass(GLASS));
+        assert!(!is_stained_glass(GLASS));
+        assert!(!is_glass(ORANGE_WOOL));
         assert!(blocks_light(GLOWSTONE));
         assert!(emissive(GLOWSTONE) > 0.5);
         let mut seen = std::collections::HashSet::new();
@@ -501,7 +785,7 @@ mod tests {
         }
         assert_eq!(slots, seen.len());
         assert_eq!(seen.len(), BLOCK_COUNT as usize - 3);
-        assert_eq!(PALETTE_PAGES, 8);
+        assert_eq!(PALETTE_PAGES, 12);
         for block in [
             JUNGLE_LOG,
             JUNGLE_LEAVES,
@@ -524,15 +808,21 @@ mod tests {
                 "new block {block} should be in palette"
             );
         }
-        assert_eq!(palette_block(7, 6), None);
+        assert_eq!(palette_block(11, 7), None);
+        assert_eq!(palette_block(9, 3), Some(BLACK_WOOL));
+        assert_eq!(palette_block(10, 0), Some(WHITE_STAINED_GLASS));
+        assert_eq!(palette_block(11, 6), Some(BLACK_STAINED_GLASS));
         assert_eq!(palette_block(6, 0), Some(JUNGLE_LOG));
 
-        assert_eq!(INVENTORY_TAB_COUNT, 5);
+        assert_eq!(INVENTORY_TAB_COUNT, 4);
         assert_eq!(INVENTORY_TABS[0].len(), 28);
-        assert_eq!(INVENTORY_TABS[1].len(), 5);
+        assert_eq!(INVENTORY_TABS[1].len(), 34);
         assert_eq!(INVENTORY_TABS[2].len(), 44);
         assert_eq!(INVENTORY_TABS[3].len(), 5);
-        assert_eq!(INVENTORY_TABS[4].len(), 0);
+        assert_eq!(
+            INVENTORY_TAB_NAMES,
+            ["建筑方块", "彩色方块", "自然方块", "功能方块"]
+        );
         let mut tab_seen = std::collections::HashSet::new();
         for items in INVENTORY_TABS {
             assert!(items.len() <= 45);
@@ -555,6 +845,11 @@ mod tests {
         assert_eq!(inventory_tab_for_block(GRASS), 2);
         assert_eq!(inventory_tab_for_block(LOG), 0);
         assert_eq!(inventory_tab_for_block(WHITE_WOOL), 1);
+        assert_eq!(inventory_tab_for_block(ORANGE_WOOL), 1);
+        assert_eq!(inventory_tab_for_block(BLACK_WOOL), 1);
+        assert_eq!(inventory_tab_for_block(WHITE_STAINED_GLASS), 1);
+        assert_eq!(inventory_tab_for_block(RED_STAINED_GLASS), 1);
+        assert_eq!(inventory_tab_for_block(BLACK_STAINED_GLASS), 1);
         assert_eq!(inventory_tab_for_block(FURNACE), 3);
         assert_eq!(inventory_tab_for_block(JUNGLE_LEAVES), 2);
         assert_eq!(inventory_tab_for_block(GLOWSTONE), 2);

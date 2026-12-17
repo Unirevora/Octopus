@@ -47,15 +47,15 @@ fn hud_toggle_keeps_warning_messages_and_resets_on_input() {
             .map(|c| c.ch)
             .collect::<String>()
     };
-    assert!(text(&mut app).contains("1/8"));
+    assert!(text(&mut app).contains("1/12"));
     app.handle_key(key);
     assert!(app.hud_hidden);
     assert_eq!(app.hud_idle, 0.0);
-    assert!(!text(&mut app).contains("1/8"));
+    assert!(!text(&mut app).contains("1/12"));
     app.toast("warning", ToastTone::Warn);
     assert!(text(&mut app).contains("warning"));
     app.handle_key(key);
-    assert!(text(&mut app).contains("1/8"));
+    assert!(text(&mut app).contains("1/12"));
 }
 
 #[test]
@@ -549,16 +549,15 @@ fn inventory_tabs_switch_categories_and_move_grid_cursor() {
     assert!(matches!(app.mode, Mode::Inventory { .. }));
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(
-        app.inventory_tab, 4,
-        "Redstone Blocks tab exists even when empty"
+        app.inventory_tab, 0,
+        "tabs wrap from Function Blocks to Building Blocks"
     );
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert_eq!(app.inventory_tab, 4);
     assert!(matches!(app.mode, Mode::Inventory { .. }));
-    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.inventory_tab, 0, "tabs wrap from Redstone to Building");
     app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
-    assert_eq!(app.inventory_tab, 4);
+    assert_eq!(
+        app.inventory_tab, 3,
+        "BackTab wraps from Building Blocks to Function Blocks"
+    );
 
     app.select_inventory_tab(2);
     assert_eq!(app.inventory_cursor, 0);
@@ -609,11 +608,9 @@ fn inventory_mouse_wheel_switches_tabs_and_scrolls_compact_grid() {
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
     assert_eq!(app.inventory_tab, 3);
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.inventory_tab, 4);
-    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
     assert_eq!(app.inventory_tab, 0, "wheel wraps tabs when the grid fits");
     app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
-    assert_eq!(app.inventory_tab, 4);
+    assert_eq!(app.inventory_tab, 3, "wheel wraps tabs backwards");
     assert_eq!(app.page, 0, "inventory tabs do not mutate the hotbar page");
 
     let mut compact = test_app();
@@ -681,23 +678,28 @@ fn inventory_tabs_click_switch_pages_and_select_blocks() {
         crate::commands::hotbar_position(crate::block::FURNACE).unwrap()
     );
 
-    // Clicking an empty slot in the Redstone tab keeps the inventory open.
+    // The Colored Blocks tab starts with the 16 wools; index 1 is orange wool.
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     let tabs = overlays::inventory_tab_rects(120, 36);
-    let redstone = tabs[4];
+    let colored = tabs[1];
     click_at(
         &mut app,
-        (redstone.x + redstone.w / 2) as u16,
-        (redstone.y + 1) as u16,
+        (colored.x + colored.w / 2) as u16,
+        (colored.y + 1) as u16,
     );
-    assert_eq!(app.inventory_tab, 4);
-    let empty_slot = overlays::inventory_slot_rects(120, 36)[0];
+    assert_eq!(app.inventory_tab, 1);
+    let orange = overlays::inventory_slot_rects(120, 36)[1];
     click_at(
         &mut app,
-        (empty_slot.x + empty_slot.w / 2) as u16,
-        (empty_slot.y + empty_slot.h / 2) as u16,
+        (orange.x + orange.w / 2) as u16,
+        (orange.y + orange.h / 2) as u16,
     );
-    assert!(matches!(app.mode, Mode::Inventory { .. }));
+    assert_eq!(app.mode, Mode::Playing);
+    assert_eq!(HOTBARS[app.page][app.slot], crate::block::ORANGE_WOOL);
+    assert_eq!(
+        (app.page, app.slot),
+        crate::commands::hotbar_position(crate::block::ORANGE_WOOL).unwrap()
+    );
 }
 
 #[test]

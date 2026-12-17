@@ -1,5 +1,5 @@
 use super::*;
-use crate::block::HOTBARS;
+use crate::block::{self, HOTBARS};
 use crate::block::{
     AIR, BEDROCK, BRICK, CACTUS, COBBLE, DIRT, GLASS, GLOWSTONE, GRASS, ICE, LEAVES, LOG,
     MOSSY_COBBLE, OBSIDIAN, PINE_LEAVES, PLANKS, SAND, SEA_LANTERN, SNOW, STONE, STONE_BRICKS,
@@ -444,6 +444,7 @@ fn give_accepts_only_hotbar_blocks_in_english_and_chinese() {
     assert_eq!(ok("/give 1"), CommandAction::GiveBlock(GRASS));
     assert_eq!(ok("/give 21"), CommandAction::GiveBlock(CACTUS));
 
+    let out_of_range = format!("/give {}", BLOCK_COUNT);
     for input in [
         "/give air",
         "/give 空气",
@@ -454,7 +455,7 @@ fn give_accepts_only_hotbar_blocks_in_english_and_chinese() {
         "/give 0",
         "/give 14",
         "/give 20",
-        "/give 72",
+        out_of_range.as_str(),
         "/give stone_x",
         "/give",
         "/give stone dirt",
@@ -564,7 +565,7 @@ fn setblock_handles_all_blocks_and_coordinate_bounds() {
         ("/setblock -99999999999999999999 0 0 stone", "超出范围"),
         ("/setblock 0.5 0 0 stone", "整数"),
         (bad_id.as_str(), "未找到方块"),
-        ("/setblock 0 0 0 99", "未找到方块"),
+        ("/setblock 0 0 0 255", "未找到方块"),
         ("/setblock 0 0 0 unknown", "未找到方块"),
         ("/setblock 0 0 0", "用法"),
         ("/setblock 0 0 0 stone extra", "用法"),
@@ -892,6 +893,13 @@ fn block_parsing_covers_all_ids_numbers_and_whitespace() {
         assert_eq!(parse_block_any(info.name_en), Some(id), "{}", info.name_en);
         assert_eq!(parse_block_any(info.name_zh), Some(id), "{}", info.name_zh);
     }
+    for id in 72..BLOCK_COUNT {
+        let info = crate::block::def(id);
+        let snake = info.name_en.to_ascii_lowercase().replace(' ', "_");
+        let compact = snake.replace('_', "");
+        assert_eq!(parse_block_any(&snake), Some(id), "{snake}");
+        assert_eq!(parse_block_any(&compact), Some(id), "{compact}");
+    }
     for id in 0..BLOCK_COUNT {
         assert_eq!(parse_block_any(&id.to_string()), Some(id));
     }
@@ -901,13 +909,18 @@ fn block_parsing_covers_all_ids_numbers_and_whitespace() {
     assert_eq!(parse_block_any("56"), Some(crate::block::BLUE_WOOL));
     assert_eq!(parse_block_any("57"), Some(crate::block::JUNGLE_LOG));
     assert_eq!(parse_block_any("71"), Some(crate::block::DEAD_BUSH));
-    assert_eq!(parse_block_any("72"), None);
+    assert_eq!(parse_block_any("72"), Some(block::ORANGE_WOOL));
+    assert_eq!(
+        parse_block_any(&(BLOCK_COUNT - 1).to_string()),
+        Some(block::BLACK_STAINED_GLASS)
+    );
+    assert_eq!(parse_block_any("101"), None);
     assert_eq!(parse_block_any("ｓｔｏｎｅ"), Some(STONE));
     assert_eq!(parse_block_any("stone bricks"), Some(STONE_BRICKS));
     assert_eq!(parse_block_any("OAK LOG"), Some(LOG));
+    let out_of_range = BLOCK_COUNT.to_string();
     for invalid in [
-        "72",
-        "99",
+        out_of_range.as_str(),
         "255",
         "-1",
         "+1",
@@ -922,6 +935,119 @@ fn block_parsing_covers_all_ids_numbers_and_whitespace() {
 }
 
 #[test]
+fn colored_wool_and_stained_glass_aliases_parse() {
+    let aliases: &[(&str, u8)] = &[
+        ("orange_wool", block::ORANGE_WOOL),
+        ("orangewool", block::ORANGE_WOOL),
+        ("orange wool", block::ORANGE_WOOL),
+        ("橙色羊毛", block::ORANGE_WOOL),
+        ("橙羊毛", block::ORANGE_WOOL),
+        ("magenta_wool", block::MAGENTA_WOOL),
+        ("品红色羊毛", block::MAGENTA_WOOL),
+        ("品红羊毛", block::MAGENTA_WOOL),
+        ("light_blue_wool", block::LIGHT_BLUE_WOOL),
+        ("lightbluewool", block::LIGHT_BLUE_WOOL),
+        ("淡蓝色羊毛", block::LIGHT_BLUE_WOOL),
+        ("淡蓝羊毛", block::LIGHT_BLUE_WOOL),
+        ("浅蓝羊毛", block::LIGHT_BLUE_WOOL),
+        ("yellow_wool", block::YELLOW_WOOL),
+        ("黄羊毛", block::YELLOW_WOOL),
+        ("lime_wool", block::LIME_WOOL),
+        ("黄绿色羊毛", block::LIME_WOOL),
+        ("黄绿羊毛", block::LIME_WOOL),
+        ("pink_wool", block::PINK_WOOL),
+        ("粉红羊毛", block::PINK_WOOL),
+        ("粉羊毛", block::PINK_WOOL),
+        ("gray_wool", block::GRAY_WOOL),
+        ("灰色羊毛", block::GRAY_WOOL),
+        ("灰羊毛", block::GRAY_WOOL),
+        ("light_gray_wool", block::LIGHT_GRAY_WOOL),
+        ("lightgraywool", block::LIGHT_GRAY_WOOL),
+        ("淡灰色羊毛", block::LIGHT_GRAY_WOOL),
+        ("淡灰羊毛", block::LIGHT_GRAY_WOOL),
+        ("浅灰羊毛", block::LIGHT_GRAY_WOOL),
+        ("cyan_wool", block::CYAN_WOOL),
+        ("青羊毛", block::CYAN_WOOL),
+        ("purple_wool", block::PURPLE_WOOL),
+        ("紫羊毛", block::PURPLE_WOOL),
+        ("brown_wool", block::BROWN_WOOL),
+        ("棕羊毛", block::BROWN_WOOL),
+        ("褐羊毛", block::BROWN_WOOL),
+        ("green_wool", block::GREEN_WOOL),
+        ("绿色羊毛", block::GREEN_WOOL),
+        ("绿羊毛", block::GREEN_WOOL),
+        ("black_wool", block::BLACK_WOOL),
+        ("blackwool", block::BLACK_WOOL),
+        ("黑色羊毛", block::BLACK_WOOL),
+        ("黑羊毛", block::BLACK_WOOL),
+        ("white_stained_glass", block::WHITE_STAINED_GLASS),
+        ("whitestainedglass", block::WHITE_STAINED_GLASS),
+        ("白色染色玻璃", block::WHITE_STAINED_GLASS),
+        ("白色玻璃", block::WHITE_STAINED_GLASS),
+        ("白玻璃", block::WHITE_STAINED_GLASS),
+        ("orange_stained_glass", block::ORANGE_STAINED_GLASS),
+        ("orangestainedglass", block::ORANGE_STAINED_GLASS),
+        ("橙色染色玻璃", block::ORANGE_STAINED_GLASS),
+        ("橙色玻璃", block::ORANGE_STAINED_GLASS),
+        ("橙玻璃", block::ORANGE_STAINED_GLASS),
+        ("magenta_stained_glass", block::MAGENTA_STAINED_GLASS),
+        ("品红色染色玻璃", block::MAGENTA_STAINED_GLASS),
+        ("品红玻璃", block::MAGENTA_STAINED_GLASS),
+        ("light_blue_stained_glass", block::LIGHT_BLUE_STAINED_GLASS),
+        ("lightbluestainedglass", block::LIGHT_BLUE_STAINED_GLASS),
+        ("淡蓝色染色玻璃", block::LIGHT_BLUE_STAINED_GLASS),
+        ("淡蓝玻璃", block::LIGHT_BLUE_STAINED_GLASS),
+        ("浅蓝玻璃", block::LIGHT_BLUE_STAINED_GLASS),
+        ("yellow_stained_glass", block::YELLOW_STAINED_GLASS),
+        ("黄色染色玻璃", block::YELLOW_STAINED_GLASS),
+        ("黄玻璃", block::YELLOW_STAINED_GLASS),
+        ("lime_stained_glass", block::LIME_STAINED_GLASS),
+        ("黄绿色染色玻璃", block::LIME_STAINED_GLASS),
+        ("黄绿玻璃", block::LIME_STAINED_GLASS),
+        ("pink_stained_glass", block::PINK_STAINED_GLASS),
+        ("粉红色染色玻璃", block::PINK_STAINED_GLASS),
+        ("粉色玻璃", block::PINK_STAINED_GLASS),
+        ("粉玻璃", block::PINK_STAINED_GLASS),
+        ("gray_stained_glass", block::GRAY_STAINED_GLASS),
+        ("灰色染色玻璃", block::GRAY_STAINED_GLASS),
+        ("灰玻璃", block::GRAY_STAINED_GLASS),
+        ("light_gray_stained_glass", block::LIGHT_GRAY_STAINED_GLASS),
+        ("lightgraystainedglass", block::LIGHT_GRAY_STAINED_GLASS),
+        ("淡灰色染色玻璃", block::LIGHT_GRAY_STAINED_GLASS),
+        ("淡灰色玻璃", block::LIGHT_GRAY_STAINED_GLASS),
+        ("淡灰玻璃", block::LIGHT_GRAY_STAINED_GLASS),
+        ("浅灰玻璃", block::LIGHT_GRAY_STAINED_GLASS),
+        ("cyan_stained_glass", block::CYAN_STAINED_GLASS),
+        ("青色染色玻璃", block::CYAN_STAINED_GLASS),
+        ("青玻璃", block::CYAN_STAINED_GLASS),
+        ("purple_stained_glass", block::PURPLE_STAINED_GLASS),
+        ("紫色染色玻璃", block::PURPLE_STAINED_GLASS),
+        ("紫玻璃", block::PURPLE_STAINED_GLASS),
+        ("blue_stained_glass", block::BLUE_STAINED_GLASS),
+        ("蓝色染色玻璃", block::BLUE_STAINED_GLASS),
+        ("蓝玻璃", block::BLUE_STAINED_GLASS),
+        ("brown_stained_glass", block::BROWN_STAINED_GLASS),
+        ("棕色染色玻璃", block::BROWN_STAINED_GLASS),
+        ("棕玻璃", block::BROWN_STAINED_GLASS),
+        ("green_stained_glass", block::GREEN_STAINED_GLASS),
+        ("绿色染色玻璃", block::GREEN_STAINED_GLASS),
+        ("绿玻璃", block::GREEN_STAINED_GLASS),
+        ("red_stained_glass", block::RED_STAINED_GLASS),
+        ("红色染色玻璃", block::RED_STAINED_GLASS),
+        ("红玻璃", block::RED_STAINED_GLASS),
+        ("black_stained_glass", block::BLACK_STAINED_GLASS),
+        ("blackstainedglass", block::BLACK_STAINED_GLASS),
+        ("黑色染色玻璃", block::BLACK_STAINED_GLASS),
+        ("黑色玻璃", block::BLACK_STAINED_GLASS),
+        ("黑玻璃", block::BLACK_STAINED_GLASS),
+    ];
+    for (alias, id) in aliases {
+        assert_eq!(parse_block_any(alias), Some(*id), "{alias}");
+    }
+    assert_eq!(parse_block_any("101"), None);
+}
+
+#[test]
 fn hotbar_positions_and_hotbar_block_filter() {
     for id in [AIR, WATER, BEDROCK] {
         assert_eq!(hotbar_position(id), None, "block {id}");
@@ -929,11 +1055,16 @@ fn hotbar_positions_and_hotbar_block_filter() {
         assert_eq!(parse_block_hotbar(crate::block::def(id).name_zh), None);
         assert_eq!(parse_block_hotbar(crate::block::def(id).name_en), None);
     }
-    for invalid in ["0", "14", "20", "72", "air", "水", "基岩"] {
+    let out_of_range = BLOCK_COUNT.to_string();
+    for invalid in ["0", "14", "20", out_of_range.as_str(), "air", "水", "基岩"] {
         assert_eq!(parse_block_hotbar(invalid), None, "{invalid}");
     }
-    assert_eq!(hotbar_position(57), Some((6, 0)));
-    assert_eq!(hotbar_position(71), Some((6, 8)));
+    for id in [block::JUNGLE_LOG, block::DEAD_BUSH] {
+        let position = hotbar_position(id);
+        assert!(position.is_some(), "block {id} should be in the hotbar");
+        let (page, slot) = position.unwrap();
+        assert_eq!(palette_block(page, slot), Some(id));
+    }
     assert_eq!(hotbar_position(255), None);
     let count = (0..BLOCK_COUNT)
         .filter(|&id| hotbar_position(id).is_some())

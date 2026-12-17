@@ -12,8 +12,8 @@
 | `/time` | `/time set 18`、`/时间 黄昏`、`/time add 1.5`、`/time freeze`、`/time resume` | 设置、增减、冻结/恢复时间；时段支持 `day/noon/sunset/midnight` 与中文关键词 |
 | `/tp` | `/tp 80 36 80`、`/tp spawn` | 传送到安全坐标或出生点；被阻挡/越界会报错 |
 | `/fly` | `/fly`、`/fly on`、`/fly off` | 切换或设置飞行 |
-| `/give` | `/give 草方块`、`/give diamond_block` | 在 69 种材料栏方块中选择；支持中英文名与数字 ID `0–71` |
-| `/setblock` | `/setblock 80 40 80 brick` | 设置单个方块（全部 72 种方块），不可与玩家重叠 |
+| `/give` | `/give 草方块`、`/give diamond_block` | 在 98 种材料栏方块中选择；支持中英文名与数字 ID `0–100` |
+| `/setblock` | `/setblock 80 40 80 brick` | 设置单个方块（全部 101 种方块），不可与玩家重叠 |
 | `/fill` | `/fill 70 40 70 75 40 75 planks` | 填充长方体区域，最多 4096 格，端点顺序任意 |
 | `/seed` | `/seed`、`/seed 2026` | 显示种子；带参数会先保存当前世界并备份，再生成该种子的新世界 |
 | `/spawn` | `/spawn` | 返回出生点 |

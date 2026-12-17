@@ -275,7 +275,7 @@ fn tiny_and_odd_sizes_are_stable_without_panicking() {
         assert_eq!(command_suggestion_rects(cols, rows, 20).len(), 18);
 
         let mut canvas = Canvas::new(cols, rows);
-        for (tab, cursor, octant) in [(0, 1, true), (2, 12, false), (4, 0, true)] {
+        for (tab, cursor, octant) in [(0, 1, true), (2, 12, false), (3, 0, true)] {
             draw_inventory(
                 &mut canvas,
                 &InventoryView {
@@ -567,22 +567,6 @@ fn inventory_renders_every_block_icon_tab_and_glyph_mode() {
                 assert_wide_invariants(&canvas);
             }
         }
-        let mut empty = test_canvas(cols, rows);
-        draw_inventory(
-            &mut empty,
-            &InventoryView {
-                hover: None,
-                hover_tab: None,
-                selected_block: GRASS,
-                tab: 4,
-                cursor: 0,
-                scroll_row: 0,
-                octant: true,
-            },
-        );
-        let ansi = empty.to_ansi(false);
-        assert!(ansi.contains(INVENTORY_TAB_NAMES[4]));
-        assert!(ansi.contains("暂无方块"));
     }
 
     let cols = 160;
@@ -1030,10 +1014,10 @@ fn inventory_hit_rects_match_drawn_hover_slot_and_tab() {
     assert!(ansi.contains(INVENTORY_TAB_NAMES[2]));
 
     let tabs = inventory_tab_rects(cols, rows);
-    let tab = tabs[4];
+    let tab = tabs[3];
     assert_eq!(
         inventory_tab_at(cols, rows, tab.x + tab.w / 2, tab.y + 1),
-        Some(4)
+        Some(3)
     );
     assert_eq!(
         inventory_tab_at(cols, rows, tab.x + tab.w / 2, tab.y + 5),
@@ -1046,7 +1030,7 @@ fn inventory_hit_rects_match_drawn_hover_slot_and_tab() {
             hover: None,
             hover_tab: Some(2),
             selected_block: GRASS,
-            tab: 4,
+            tab: 3,
             cursor: 0,
             scroll_row: 0,
             octant: true,
@@ -1056,7 +1040,6 @@ fn inventory_hit_rects_match_drawn_hover_slot_and_tab() {
     assert_eq!(hovered_top.bg, C_PANEL_HI);
     assert_eq!(hovered_top.fg, C_GOLD);
     assert_eq!(hovered_top.ch, '─');
-    assert!(tab_canvas.to_ansi(false).contains("暂无方块"));
 }
 
 #[test]

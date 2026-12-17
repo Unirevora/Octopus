@@ -65,10 +65,106 @@ pub(super) const PODZOL_DIRT_PAL: [Vec3; 4] =
     [hex(0x49311f), hex(0x5f4129), hex(0x755136), hex(0x896343)];
 pub(super) const WHITE_WOOL_PAL: [Vec3; 4] =
     [hex(0xb9b8b2), hex(0xd5d3cc), hex(0xe9e7df), hex(0xf7f5ee)];
+pub(super) const ORANGE_WOOL_PAL: [Vec3; 4] =
+    [hex(0x8f3609), hex(0xc0510e), hex(0xe67820), hex(0xf6a046)];
+pub(super) const MAGENTA_WOOL_PAL: [Vec3; 4] =
+    [hex(0x7f246e), hex(0xb02e96), hex(0xd64ec0), hex(0xec84da)];
+pub(super) const LIGHT_BLUE_WOOL_PAL: [Vec3; 4] =
+    [hex(0x3d87a8), hex(0x5cb1cc), hex(0x82cce2), hex(0xb2e5f2)];
+pub(super) const YELLOW_WOOL_PAL: [Vec3; 4] =
+    [hex(0xa88a19), hex(0xd4b322), hex(0xf1d43c), hex(0xf9e978)];
+pub(super) const LIME_WOOL_PAL: [Vec3; 4] =
+    [hex(0x3f7f12), hex(0x5fa61e), hex(0x82c832), hex(0xb1e35a)];
+pub(super) const PINK_WOOL_PAL: [Vec3; 4] =
+    [hex(0xa24a68), hex(0xcf6e8f), hex(0xec98b5), hex(0xf8bfd2)];
+pub(super) const GRAY_WOOL_PAL: [Vec3; 4] =
+    [hex(0x283238), hex(0x3e4a52), hex(0x56636c), hex(0x77858e)];
+pub(super) const LIGHT_GRAY_WOOL_PAL: [Vec3; 4] =
+    [hex(0x62696e), hex(0x8a9399), hex(0xb2b8bd), hex(0xd5d9dc)];
+pub(super) const CYAN_WOOL_PAL: [Vec3; 4] =
+    [hex(0x124e62), hex(0x1b748b), hex(0x2898b2), hex(0x52bfd7)];
+pub(super) const PURPLE_WOOL_PAL: [Vec3; 4] =
+    [hex(0x491f7a), hex(0x6a2ca8), hex(0x8d46cc), hex(0xaf72e4)];
 pub(super) const RED_WOOL_PAL: [Vec3; 4] =
     [hex(0x7d2024), hex(0xa32d31), hex(0xc94345), hex(0xe16462)];
+pub(super) const BROWN_WOOL_PAL: [Vec3; 4] =
+    [hex(0x4a2d1b), hex(0x6c4328), hex(0x8e5b36), hex(0xb07a4d)];
+pub(super) const GREEN_WOOL_PAL: [Vec3; 4] =
+    [hex(0x223d1b), hex(0x355b27), hex(0x4b7b34), hex(0x6b9c4d)];
 pub(super) const BLUE_WOOL_PAL: [Vec3; 4] =
     [hex(0x1e397d), hex(0x2c56a5), hex(0x4479ca), hex(0x75a3e6)];
+pub(super) const BLACK_WOOL_PAL: [Vec3; 4] =
+    [hex(0x111518), hex(0x1d2327), hex(0x2c3439), hex(0x424d53)];
+
+pub(super) struct StainedGlassPalette {
+    pub(super) body: [Vec3; 4],
+    pub(super) frame: [Vec3; 6],
+    pub(super) glint: [Vec3; 4],
+}
+
+const fn lighten(color: Vec3, amount: f32) -> Vec3 {
+    let t = if amount < 0.0 {
+        0.0
+    } else if amount > 1.0 {
+        1.0
+    } else {
+        amount
+    };
+    Vec3::new(
+        color.x + (1.0 - color.x) * t,
+        color.y + (1.0 - color.y) * t,
+        color.z + (1.0 - color.z) * t,
+    )
+}
+
+const fn stained_glass_palette(body: [Vec3; 4]) -> StainedGlassPalette {
+    let mut frame = [body[3]; 6];
+    let mut glint = [body[3]; 4];
+    let mut index = 0usize;
+    while index < 6 {
+        frame[index] = lighten(body[3], 0.24 + index as f32 * 0.10);
+        index += 1;
+    }
+    index = 0;
+    while index < 4 {
+        glint[index] = lighten(body[3], 0.50 + index as f32 * 0.12);
+        index += 1;
+    }
+    StainedGlassPalette { body, frame, glint }
+}
+
+pub(super) const WHITE_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0xc8d1d2), hex(0xdce4e3), hex(0xedf2f0), hex(0xf9fcfb)]);
+pub(super) const ORANGE_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0xc76012), hex(0xe07a22), hex(0xf09a45), hex(0xf8bd7c)]);
+pub(super) const MAGENTA_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0xa63a96), hex(0xc752b7), hex(0xe476d6), hex(0xf2a7e8)]);
+pub(super) const LIGHT_BLUE_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x5aa8c7), hex(0x74bfe0), hex(0x97d5ee), hex(0xc1e9f8)]);
+pub(super) const YELLOW_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0xc7a52a), hex(0xe2c03c), hex(0xf2d75a), hex(0xfae993)]);
+pub(super) const LIME_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x68a832), hex(0x83c044), hex(0xa1d75e), hex(0xc6eb8b)]);
+pub(super) const PINK_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0xc97e9a), hex(0xe298b2), hex(0xf3b8cc), hex(0xfad5e1)]);
+pub(super) const GRAY_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x525b60), hex(0x6f797f), hex(0x8f999f), hex(0xb7c0c4)]);
+pub(super) const LIGHT_GRAY_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x939b9e), hex(0xb1b8ba), hex(0xcbd0d2), hex(0xe3e7e8)]);
+pub(super) const CYAN_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x288ea6), hex(0x3fafc7), hex(0x63c8dc), hex(0x99e0ed)]);
+pub(super) const PURPLE_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x7a46b5), hex(0x9861cf), hex(0xb886e3), hex(0xd4b0f0)]);
+pub(super) const BLUE_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x365fb0), hex(0x4d7bd1), hex(0x6f9ae6), hex(0xa0bdf4)]);
+pub(super) const BROWN_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x755131), hex(0x916945), hex(0xad855f), hex(0xc9a784)]);
+pub(super) const GREEN_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x3f6c34), hex(0x588a47), hex(0x79a965), hex(0xa2c58f)]);
+pub(super) const RED_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0xa53d3e), hex(0xc45454), hex(0xdf7572), hex(0xf0a19d)]);
+pub(super) const BLACK_STAINED_GLASS_PAL: StainedGlassPalette =
+    stained_glass_palette([hex(0x272d31), hex(0x3d464b), hex(0x596369), hex(0x7e898f)]);
 pub(super) const PUMPKIN_PAL: [Vec3; 4] =
     [hex(0xb85b16), hex(0xd0721d), hex(0xe48b2a), hex(0xf2a743)];
 pub(super) const PUMPKIN_DARK: [Vec3; 2] = [hex(0x3b2110), hex(0x592f16)];

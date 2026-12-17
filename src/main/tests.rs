@@ -134,15 +134,57 @@ fn missed_frame_deadline_starts_next_frame_immediately() {
     let duration = Duration::from_millis(16);
     let on_time = start + Duration::from_millis(5);
     assert_eq!(
-        advance_frame_deadline(start, duration, on_time),
+        advance_frame_deadline(start, Some(duration), duration, on_time),
         start + duration
     );
     let overrun = start + Duration::from_millis(17);
-    let recovered = advance_frame_deadline(start, duration, overrun);
+    let recovered = advance_frame_deadline(start, Some(duration), duration, overrun);
     assert_eq!(recovered, overrun);
     let next_on_time = start + Duration::from_millis(20);
     assert_eq!(
-        advance_frame_deadline(recovered, duration, next_on_time),
+        advance_frame_deadline(recovered, Some(duration), duration, next_on_time),
         overrun + duration
+    );
+}
+
+#[test]
+fn modal_to_playing_step_shortening_starts_next_frame_immediately() {
+    let start = Instant::now();
+    let modal_step = Duration::from_millis(100);
+    let play_step = Duration::from_millis(16);
+    let modal_deadline = start + modal_step;
+    let rendered_at = start + Duration::from_millis(35);
+    assert_eq!(
+        advance_frame_deadline(modal_deadline, Some(modal_step), play_step, rendered_at),
+        rendered_at
+    );
+    let just_after_start = start + Duration::from_millis(2);
+    assert_eq!(
+        advance_frame_deadline(start, Some(modal_step), play_step, just_after_start),
+        just_after_start
+    );
+}
+
+#[test]
+fn frame_step_not_shortened_keeps_scheduled_cadence() {
+    let start = Instant::now();
+    let play_step = Duration::from_millis(16);
+    let modal_step = Duration::from_millis(100);
+    let rendered_at = start + Duration::from_millis(5);
+    assert_eq!(
+        advance_frame_deadline(start, None, play_step, rendered_at),
+        start + play_step
+    );
+    assert_eq!(
+        advance_frame_deadline(start, None, modal_step, rendered_at),
+        start + modal_step
+    );
+    assert_eq!(
+        advance_frame_deadline(start, Some(play_step), play_step, rendered_at),
+        start + play_step
+    );
+    assert_eq!(
+        advance_frame_deadline(start, Some(play_step), modal_step, rendered_at),
+        start + modal_step
     );
 }

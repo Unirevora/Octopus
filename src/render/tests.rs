@@ -517,6 +517,7 @@ fn world_grids_and_ao_cache_match_direct_lookups() {
     world.set(10, 10, 10, STONE);
     world.set(11, 10, 10, LEAVES);
     world.set(12, 10, 10, GLASS);
+    world.set(13, 10, 10, RED_STAINED_GLASS);
     world.set(10, 11, 11, WATER);
     let mut grids = WorldGrids::new();
     sync_test_grids(&mut grids, &world);
@@ -524,6 +525,7 @@ fn world_grids_and_ao_cache_match_direct_lookups() {
         ((10, 10, 10), LIGHT_OPAQUE),
         ((11, 10, 10), LIGHT_FOLIAGE),
         ((12, 10, 10), LIGHT_TRANSPARENT),
+        ((13, 10, 10), LIGHT_TRANSPARENT),
         ((10, 11, 11), LIGHT_TRANSPARENT),
         ((0, 0, 0), LIGHT_TRANSPARENT),
     ] {

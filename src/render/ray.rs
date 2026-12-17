@@ -416,7 +416,7 @@ pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, 
                     (u, v)
                 };
                 let texel = texture::filtered(block, face, uv, (x, y, z), footprint);
-                let glass = matches!(block, GLASS | ICE);
+                let glass = block == ICE || is_glass(block);
                 let alpha = if glass || (leaves && footprint > 1.0) {
                     texel.alpha.clamp(0.0, 1.0)
                 } else if leaves && texel.alpha < 0.5 {

@@ -1713,6 +1713,7 @@ fn run_live(
     let mut max_frame_gap_ns = 0u64;
     let mut previous_frame_at = live_started;
     let mut next_frame = Instant::now();
+    let mut previous_frame_step = None;
     let mut last_frame = Instant::now();
     let mut clear_before_frame = false;
     let waiter = WaitTimer::new();
@@ -1790,7 +1791,9 @@ fn run_live(
 
         let rendered_at = Instant::now();
         let frame_step = app.preferred_frame_duration(frame_duration);
-        next_frame = advance_frame_deadline(next_frame, frame_step, rendered_at);
+        next_frame =
+            advance_frame_deadline(next_frame, previous_frame_step, frame_step, rendered_at);
+        previous_frame_step = Some(frame_step);
         continue 'main;
     }
 
@@ -1857,10 +1860,14 @@ fn run_live(
 
 fn advance_frame_deadline(
     previous_deadline: Instant,
-    frame_duration: Duration,
+    previous_step: Option<Duration>,
+    frame_step: Duration,
     rendered_at: Instant,
 ) -> Instant {
-    let scheduled = previous_deadline + frame_duration;
+    if previous_step.is_some_and(|previous| frame_step < previous) {
+        return rendered_at;
+    }
+    let scheduled = previous_deadline + frame_step;
     if scheduled < rendered_at {
         rendered_at
     } else {

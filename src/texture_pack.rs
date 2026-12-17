@@ -477,6 +477,35 @@ fn block_spec(block: u8) -> FaceSpec {
         RED_MUSHROOM => simple(&["red_mushroom"]),
         BROWN_MUSHROOM => simple(&["brown_mushroom"]),
         DEAD_BUSH => simple(&["dead_bush"]),
+        ORANGE_WOOL => simple(&["orange_wool", "wool_colored_orange"]),
+        MAGENTA_WOOL => simple(&["magenta_wool", "wool_colored_magenta"]),
+        LIGHT_BLUE_WOOL => simple(&["light_blue_wool", "wool_colored_light_blue"]),
+        YELLOW_WOOL => simple(&["yellow_wool", "wool_colored_yellow"]),
+        LIME_WOOL => simple(&["lime_wool", "wool_colored_lime"]),
+        PINK_WOOL => simple(&["pink_wool", "wool_colored_pink"]),
+        GRAY_WOOL => simple(&["gray_wool", "wool_colored_gray"]),
+        LIGHT_GRAY_WOOL => simple(&["light_gray_wool", "wool_colored_silver"]),
+        CYAN_WOOL => simple(&["cyan_wool", "wool_colored_cyan"]),
+        PURPLE_WOOL => simple(&["purple_wool", "wool_colored_purple"]),
+        BROWN_WOOL => simple(&["brown_wool", "wool_colored_brown"]),
+        GREEN_WOOL => simple(&["green_wool", "wool_colored_green"]),
+        BLACK_WOOL => simple(&["black_wool", "wool_colored_black"]),
+        WHITE_STAINED_GLASS => simple(&["white_stained_glass", "glass_white"]),
+        ORANGE_STAINED_GLASS => simple(&["orange_stained_glass", "glass_orange"]),
+        MAGENTA_STAINED_GLASS => simple(&["magenta_stained_glass", "glass_magenta"]),
+        LIGHT_BLUE_STAINED_GLASS => simple(&["light_blue_stained_glass", "glass_light_blue"]),
+        YELLOW_STAINED_GLASS => simple(&["yellow_stained_glass", "glass_yellow"]),
+        LIME_STAINED_GLASS => simple(&["lime_stained_glass", "glass_lime"]),
+        PINK_STAINED_GLASS => simple(&["pink_stained_glass", "glass_pink"]),
+        GRAY_STAINED_GLASS => simple(&["gray_stained_glass", "glass_gray"]),
+        LIGHT_GRAY_STAINED_GLASS => simple(&["light_gray_stained_glass", "glass_silver"]),
+        CYAN_STAINED_GLASS => simple(&["cyan_stained_glass", "glass_cyan"]),
+        PURPLE_STAINED_GLASS => simple(&["purple_stained_glass", "glass_purple"]),
+        BLUE_STAINED_GLASS => simple(&["blue_stained_glass", "glass_blue"]),
+        BROWN_STAINED_GLASS => simple(&["brown_stained_glass", "glass_brown"]),
+        GREEN_STAINED_GLASS => simple(&["green_stained_glass", "glass_green"]),
+        RED_STAINED_GLASS => simple(&["red_stained_glass", "glass_red"]),
+        BLACK_STAINED_GLASS => simple(&["black_stained_glass", "glass_black"]),
         _ => none,
     }
 }
@@ -724,6 +753,120 @@ mod tests {
         assert!(info.loaded_textures >= 4);
         assert!(info.bound_faces >= 6);
         assert!(info.missing_faces > 0);
+        assert_eq!(
+            info.bound_faces + info.missing_faces,
+            (BLOCK_COUNT as usize - 1) * FACE_SLOTS
+        );
+    }
+
+    #[test]
+    fn every_block_has_texture_names_for_all_faces() {
+        for block in 1..BLOCK_COUNT {
+            let spec = block_spec(block);
+            for slot in 0..FACE_SLOTS {
+                assert!(
+                    !spec.aliases(slot).is_empty(),
+                    "block {block} slot {slot} has no texture name"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn colored_blocks_map_modern_and_legacy_texture_names() {
+        let wools: &[(u8, &str, &str)] = &[
+            (ORANGE_WOOL, "orange_wool", "wool_colored_orange"),
+            (MAGENTA_WOOL, "magenta_wool", "wool_colored_magenta"),
+            (
+                LIGHT_BLUE_WOOL,
+                "light_blue_wool",
+                "wool_colored_light_blue",
+            ),
+            (YELLOW_WOOL, "yellow_wool", "wool_colored_yellow"),
+            (LIME_WOOL, "lime_wool", "wool_colored_lime"),
+            (PINK_WOOL, "pink_wool", "wool_colored_pink"),
+            (GRAY_WOOL, "gray_wool", "wool_colored_gray"),
+            (LIGHT_GRAY_WOOL, "light_gray_wool", "wool_colored_silver"),
+            (CYAN_WOOL, "cyan_wool", "wool_colored_cyan"),
+            (PURPLE_WOOL, "purple_wool", "wool_colored_purple"),
+            (BROWN_WOOL, "brown_wool", "wool_colored_brown"),
+            (GREEN_WOOL, "green_wool", "wool_colored_green"),
+            (BLACK_WOOL, "black_wool", "wool_colored_black"),
+        ];
+        for &(block, modern, legacy) in wools {
+            let spec = block_spec(block);
+            for slot in 0..FACE_SLOTS {
+                assert_eq!(spec.aliases(slot), &[modern, legacy], "block {block}");
+            }
+        }
+
+        let glasses: &[(u8, &str, &str)] = &[
+            (WHITE_STAINED_GLASS, "white_stained_glass", "glass_white"),
+            (ORANGE_STAINED_GLASS, "orange_stained_glass", "glass_orange"),
+            (
+                MAGENTA_STAINED_GLASS,
+                "magenta_stained_glass",
+                "glass_magenta",
+            ),
+            (
+                LIGHT_BLUE_STAINED_GLASS,
+                "light_blue_stained_glass",
+                "glass_light_blue",
+            ),
+            (YELLOW_STAINED_GLASS, "yellow_stained_glass", "glass_yellow"),
+            (LIME_STAINED_GLASS, "lime_stained_glass", "glass_lime"),
+            (PINK_STAINED_GLASS, "pink_stained_glass", "glass_pink"),
+            (GRAY_STAINED_GLASS, "gray_stained_glass", "glass_gray"),
+            (
+                LIGHT_GRAY_STAINED_GLASS,
+                "light_gray_stained_glass",
+                "glass_silver",
+            ),
+            (CYAN_STAINED_GLASS, "cyan_stained_glass", "glass_cyan"),
+            (PURPLE_STAINED_GLASS, "purple_stained_glass", "glass_purple"),
+            (BLUE_STAINED_GLASS, "blue_stained_glass", "glass_blue"),
+            (BROWN_STAINED_GLASS, "brown_stained_glass", "glass_brown"),
+            (GREEN_STAINED_GLASS, "green_stained_glass", "glass_green"),
+            (RED_STAINED_GLASS, "red_stained_glass", "glass_red"),
+            (BLACK_STAINED_GLASS, "black_stained_glass", "glass_black"),
+        ];
+        for &(block, modern, legacy) in glasses {
+            let spec = block_spec(block);
+            for slot in 0..FACE_SLOTS {
+                assert_eq!(spec.aliases(slot), &[modern, legacy], "block {block}");
+            }
+        }
+    }
+
+    #[test]
+    fn loads_colored_wool_and_stained_glass_textures() {
+        let root = TempDirectory::new("colored");
+        let modern = root.0.join("assets/minecraft/textures/block");
+        write_png(&modern.join("orange_wool.png"), 1, 1, |_, _| {
+            [255, 128, 0, 255]
+        });
+        write_png(
+            &modern.join("light_gray_stained_glass.png"),
+            1,
+            1,
+            |_, _| [200, 200, 200, 180],
+        );
+        write_png(&root.0.join("wool_colored_silver.png"), 1, 1, |_, _| {
+            [170, 170, 170, 255]
+        });
+        write_png(&root.0.join("glass_gray.png"), 1, 1, |_, _| {
+            [90, 90, 90, 180]
+        });
+        let pack = TexturePack::load(&root.0).unwrap();
+
+        let orange = pack.sample(ORANGE_WOOL, SIDE, 0, 0).unwrap();
+        assert!(close(orange.color.x, 1.0) && close(orange.color.y, 128.0 / 255.0));
+        let light_gray_glass = pack.sample(LIGHT_GRAY_STAINED_GLASS, TOP, 0, 0).unwrap();
+        assert!(close(light_gray_glass.alpha, 180.0 / 255.0));
+        let silver_wool = pack.sample(LIGHT_GRAY_WOOL, SIDE, 0, 0).unwrap();
+        assert!(close(silver_wool.color.x, 170.0 / 255.0));
+        let gray_glass = pack.sample(GRAY_STAINED_GLASS, SIDE, 0, 0).unwrap();
+        assert!(close(gray_glass.color.x, 90.0 / 255.0));
     }
 
     #[test]

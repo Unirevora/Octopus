@@ -16,7 +16,7 @@
 | `src/settings.rs` | 设置模型、默认值归一化、原子读写 `%APPDATA%\octopus\settings.json` |
 | `src/texture/` / `src/texture_pack.rs` | `texture/mod.rs`（公开 API/采样/图标/材质包覆盖）、`base.rs` / `variants.rs` / `plants.rs` / `decor.rs`（程序化 16×16 纹理图案）、`tests.rs`；`texture_pack.rs` 负责本地 PNG 材质包加载/映射/染色/回退 |
 | `src/audio.rs` | 38 种程序化音效合成与 Windows `waveOut` 混音线程（非 Windows 静默） |
-| `src/player.rs` / `src/block.rs` / `src/math.rs` | 玩家物理与碰撞、方块定义/材料栏、向量/噪声/哈希/随机数 |
+| `src/player.rs` / `src/block.rs` / `src/math.rs` | 玩家物理与碰撞、方块定义（101 种方块）与材料栏（12 页、98 种材料，物品栏分四类标签）、向量/噪声/哈希/随机数 |
 | `src/parallel.rs` | 常驻 `WorkerPool`：原子代际发布任务、自旋/泊车混合、主线程参与与 panic 传播 |
 | `src/pointer.rs` / `src/ime.rs` | Windows 指针锁定输入层、中英文键盘布局与输入法模式切换（切出窗口/退出自动恢复） |
 | `src/launcher.rs` | 内嵌字体安装、Windows Terminal 配置 JSONC 最小化修改、原子写入、版本化备份与恢复 |
@@ -67,6 +67,6 @@
 
 - `cargo fmt --check`：全仓库格式检查。
 - `cargo clippy --all-targets -- -D warnings`：静态检查门禁，清理冗余条件、冗余转换、参数过多等历史警告。
-- `cargo test --release`：181 项通过、2 项系统设备测试按设计忽略，覆盖世界生成、存档往返/损坏拒绝、后台增量保存、渲染逐位一致、指令、UI、JSONC 终端配置、材质包等；固定种子地形哈希与全纹理像素哈希用于防止重构回归。
+- `cargo test --release`：188 项通过、2 项系统设备测试按设计忽略，覆盖世界生成、存档往返/损坏拒绝、后台增量保存、渲染逐位一致、指令、UI、JSONC 终端配置、材质包等；固定种子地形哈希与全纹理像素哈希用于防止重构回归。
 - `.github/workflows/ci.yml`：Windows 运行格式、Clippy 与 release 测试；Linux 运行格式、编译与 Clippy 检查。
 - `dist/` 与 `legacy/` 保留在本地（已加入 `.gitignore`）；旧版可执行文件与源码快照见 `CHANGELOG.md`。

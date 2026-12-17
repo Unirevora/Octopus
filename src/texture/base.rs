@@ -879,6 +879,63 @@ pub(super) fn glass_pixel(tx: usize, ty: usize, seed: u32) -> Texel {
     }
 }
 
+pub(super) fn stained_glass_pixel(
+    tx: usize,
+    ty: usize,
+    seed: u32,
+    palette: &StainedGlassPalette,
+) -> Texel {
+    let fine = tile_unit(seed, tx, ty, 0x6105_5001);
+    let border = tx == 0 || tx == 15 || ty == 0 || ty == 15;
+
+    if border {
+        let top_left = tx == 0 || ty == 0;
+        let ft = 0.50 + if top_left { 0.16 } else { -0.10 } + (fine - 0.5) * 0.22;
+        let alpha = (0.62 + (fine - 0.5) * 0.06).clamp(0.54, 0.70);
+        return Texel {
+            color: ramp6_quantized(&palette.frame, ft, 5.0),
+            alpha,
+        };
+    }
+
+    let sum = tx + ty;
+    let seg1 = sum == 14 && (8..=10).contains(&tx);
+    let seg2 = sum == 14 && (5..=6).contains(&tx);
+    let seg3 = sum == 19 && (7..=9).contains(&tx);
+    if seg1 || seg2 {
+        return Texel {
+            color: ramp4_quantized(&palette.glint, 0.66 + fine * 0.30, 3.0),
+            alpha: 0.72 + (fine - 0.5) * 0.05,
+        };
+    }
+    if seg3 {
+        return Texel {
+            color: ramp4_quantized(&palette.glint, 0.34 + fine * 0.28, 3.0),
+            alpha: 0.65 + (fine - 0.5) * 0.04,
+        };
+    }
+
+    let body_h = hash_unit(hash2_i(
+        (tx / 4) as i32,
+        (ty / 4) as i32,
+        seed ^ 0x6105_5002,
+    ));
+    let shift = ((seed >> 6) & 7) as usize;
+    let mut bt = 0.38 + (body_h - 0.5) * 0.30 + (fine - 0.5) * 0.12;
+    let sheen = (tx + ty * 2 + shift) & 15;
+    if sheen < 2 {
+        bt += 0.20;
+    } else if sheen == 9 {
+        bt -= 0.10;
+    }
+    let alpha = (0.26 + fine * 0.06 + (body_h - 0.5) * 0.02).clamp(0.22, 0.34);
+
+    Texel {
+        color: ramp4_quantized(&palette.body, bt, 3.0),
+        alpha,
+    }
+}
+
 pub(super) fn ice_pixel(tx: usize, ty: usize, seed: u32) -> Texel {
     let fine = tile_unit(seed, tx, ty, 0x1ce0_0001);
     let border = tx == 0 || tx == 15 || ty == 0 || ty == 15;
