@@ -402,24 +402,18 @@ fn inventory_marks_equipped_hovered_and_hovered_tab() {
     );
 
     let equipped = slots[grass_index];
-    assert_eq!(cell_at(&canvas, equipped.x, equipped.y + 2).bg, C_CORAL);
-    assert_eq!(
-        cell_at(&canvas, equipped.x + equipped.w - 1, equipped.y + 2).bg,
-        C_CORAL
-    );
-    assert_eq!(
-        cell_at(&canvas, equipped.x + equipped.w - 2, equipped.y + 2).bg,
-        C_PANEL_HI
-    );
+    let equipped_indicator = cell_at(&canvas, equipped.x + equipped.w - 1, equipped.y);
+    assert_eq!(equipped_indicator.ch, '●');
+    assert_eq!(equipped_indicator.fg, C_CORAL);
+    assert_eq!(equipped_indicator.bg, C_PANEL_HI);
     assert_eq!(cell_at(&canvas, equipped.x + 1, equipped.y).fg, C_CREAM);
 
     let hovered = slots[coal_ore_index];
-    assert_eq!(cell_at(&canvas, hovered.x, hovered.y).bg, C_CREAM);
-    assert_eq!(
-        cell_at(&canvas, hovered.x + hovered.w - 2, hovered.y + 2).bg,
-        C_CREAM
-    );
-    assert_eq!(cell_at(&canvas, hovered.x + 1, hovered.y).fg, C_INK);
+    let focus_indicator = cell_at(&canvas, hovered.x, hovered.y);
+    assert_eq!(focus_indicator.ch, '▸');
+    assert_eq!(focus_indicator.fg, C_AQUA);
+    assert_eq!(focus_indicator.bg, C_FOCUS);
+    assert_eq!(cell_at(&canvas, hovered.x + 1, hovered.y).fg, C_CREAM);
 
     let normal = slots[stone_index];
     assert_eq!(cell_at(&canvas, normal.x, normal.y).bg, C_SLOT_TOP);
@@ -427,14 +421,28 @@ fn inventory_marks_equipped_hovered_and_hovered_tab() {
         cell_at(&canvas, normal.x + normal.w - 2, normal.y + 2).bg,
         C_SLOT_BOTTOM
     );
-    assert_eq!(cell_at(&canvas, normal.x + 1, normal.y).fg, C_GOLD);
+    assert_eq!(
+        cell_at(&canvas, normal.x + 1, normal.y).fg,
+        if stone_index / GRID_COLS == coal_ore_index / GRID_COLS {
+            C_GOLD
+        } else {
+            C_MUTED
+        },
+    );
 
     // 第二行确实有独立槽位与物品（雪块位于 Natural 第 2 行首格）。
     let second_row = slots[9];
     assert_eq!(second_row.y, slots[0].y + SLOT_H_LARGE);
     assert_eq!(snow_index, 9);
     assert_eq!(cell_at(&canvas, second_row.x + 1, second_row.y).ch, '1');
-    assert_eq!(cell_at(&canvas, second_row.x + 1, second_row.y).fg, C_GOLD);
+    assert_eq!(
+        cell_at(&canvas, second_row.x + 1, second_row.y).fg,
+        if coal_ore_index / GRID_COLS == 1 {
+            C_GOLD
+        } else {
+            C_MUTED
+        },
+    );
     let second_icon_x = second_row.x + (second_row.w - 7) / 2;
     assert!((second_row.y + 1..second_row.y + 5)
         .any(|y| { (second_icon_x..second_icon_x + 7).any(|x| cell_at(&canvas, x, y).ch != ' ') }));
@@ -487,12 +495,11 @@ fn inventory_marks_equipped_hovered_and_hovered_tab() {
             octant: true,
         },
     );
-    assert_eq!(cell_at(&both, equipped.x, equipped.y).bg, C_CREAM);
-    assert_eq!(cell_at(&both, equipped.x, equipped.y + 2).bg, C_CREAM);
-    assert_eq!(
-        cell_at(&both, equipped.x + equipped.w - 1, equipped.y + 2).bg,
-        C_CREAM
-    );
+    assert_eq!(cell_at(&both, equipped.x, equipped.y).ch, '▸');
+    let both_equipped = cell_at(&both, equipped.x + equipped.w - 1, equipped.y);
+    assert_eq!(both_equipped.ch, '●');
+    assert_eq!(both_equipped.fg, C_CORAL);
+    assert_eq!(both_equipped.bg, C_FOCUS);
 }
 
 #[test]
@@ -507,10 +514,8 @@ fn inventory_renders_every_block_icon_tab_and_glyph_mode() {
             for (item_index, &block) in items.iter().enumerate() {
                 let row = item_index / GRID_COLS;
                 let col = item_index % GRID_COLS;
-                if row >= visible_rows {
-                    continue;
-                }
-                let rect = slots[row * GRID_COLS + col];
+                let scroll_row = row.saturating_sub(visible_rows - 1);
+                let rect = slots[(row - scroll_row) * GRID_COLS + col];
                 let mut canvas = test_canvas(cols, rows);
                 draw_inventory(
                     &mut canvas,
@@ -520,7 +525,7 @@ fn inventory_renders_every_block_icon_tab_and_glyph_mode() {
                         selected_block: block,
                         tab,
                         cursor: item_index,
-                        scroll_row: 0,
+                        scroll_row,
                         octant: true,
                     },
                 );
@@ -599,9 +604,10 @@ fn inventory_compact_layout_scrolls_rows_and_reports_range() {
     let cols = 80;
     let rows = 24;
     let items = inventory_tab_items(2);
-    assert_eq!(items.len(), 44);
+    let total_rows = items.len().div_ceil(9);
+    assert!(total_rows > 5);
     assert_eq!(inventory_visible_rows(rows), 3);
-    assert_eq!(inventory_scroll_limit(rows, items.len()), 2);
+    assert_eq!(inventory_scroll_limit(rows, items.len()), total_rows - 3);
     let cursor = 36;
     let mut canvas = test_canvas(cols, rows);
     draw_inventory(
@@ -617,7 +623,7 @@ fn inventory_compact_layout_scrolls_rows_and_reports_range() {
         },
     );
     let ansi = canvas.to_ansi(false);
-    assert!(ansi.contains("自然方块  3-5 / 5 行"));
+    assert!(ansi.contains(&format!("{} 件  ·  3-5 / {total_rows} 行", items.len(),)));
     assert!(ansi.contains(def(items[cursor]).name_zh));
     let slots = inventory_slot_rects(cols, rows);
     assert_eq!(slots.len(), 27);
@@ -940,16 +946,13 @@ fn command_hover_row_and_hit_rects_match() {
         );
         for x in third.x..third.x + third.w {
             let cell = cell_at(&canvas, x, center_y);
-            assert_eq!(cell.bg, C_CREAM, "hovered row bg mismatch at x={x}");
+            assert_eq!(cell.bg, C_FOCUS, "hovered row bg mismatch at x={x}");
         }
         let second = rects[1];
-        let mut second_cream = 0;
-        for x in second.x..second.x + second.w {
-            if cell_at(&canvas, x, second.y).bg == C_CREAM {
-                second_cream += 1;
-            }
-        }
-        assert_eq!(second_cream, 0);
+        assert_eq!(cell_at(&canvas, third.x + 1, third.y).ch, '▸');
+        assert!(
+            (second.x..second.x + second.w).all(|x| cell_at(&canvas, x, second.y).bg != C_FOCUS)
+        );
         assert!(canvas.to_ansi(false).contains(suggestions[2].usage));
 
         let mut first_canvas = test_canvas(cols, rows);
@@ -965,7 +968,7 @@ fn command_hover_row_and_hit_rects_match() {
         );
         let first = rects[0];
         for x in first.x..first.x + first.w {
-            assert_eq!(cell_at(&first_canvas, x, first.y).bg, C_CREAM);
+            assert_eq!(cell_at(&first_canvas, x, first.y).bg, C_FOCUS);
         }
         assert!(first.contains(first.x, first.y));
     }
@@ -1003,11 +1006,8 @@ fn inventory_hit_rects_match_drawn_hover_slot_and_tab() {
             octant: true,
         },
     );
-    assert_eq!(cell_at(&canvas, rect.x, rect.y).bg, C_CREAM);
-    assert_eq!(
-        cell_at(&canvas, rect.x + rect.w - 2, rect.y + 2).bg,
-        C_CREAM
-    );
+    assert_eq!(cell_at(&canvas, rect.x, rect.y).ch, '▸');
+    assert_eq!(cell_at(&canvas, rect.x, rect.y).bg, C_FOCUS);
     let info = def(block);
     let ansi = canvas.to_ansi(false);
     assert!(ansi.contains(info.name_zh));
@@ -1087,6 +1087,85 @@ fn settings_panel_rects_and_values_render_inside_bounds() {
             "下次启动生效",
         ] {
             assert!(ansi.contains(text), "missing {text:?}");
+        }
+    }
+}
+
+#[test]
+fn polish_long_material_pack_names_keep_labels_and_arrows_in_their_columns() {
+    let pack = "远山暮雪的材质实验".repeat(10);
+    for (cols, rows) in [(80, 24), (120, 40)] {
+        let panel = settings_panel_rect(cols, rows);
+        let item = settings_item_rects(cols, rows)[4];
+        let mut canvas = test_canvas(cols, rows);
+        draw_settings(
+            &mut canvas,
+            &SettingsViewModel {
+                selection: 4,
+                view_distance: 104.0,
+                quality: "高",
+                sound_on: true,
+                volume: 80,
+                pack: &pack,
+                status: None,
+            },
+        );
+        let label = cells_to_text(&canvas, item.y, item.x, item.x + 14);
+        let value = cells_to_text(&canvas, item.y, item.x + 14, item.x + item.w);
+        assert!(label.contains("本地材质"), "{cols}x{rows} label: {label:?}");
+        assert!(value.trim_start().starts_with("‹ 远山暮雪"), "{value:?}");
+        assert!(value.trim_end().ends_with("… ›"), "{value:?}");
+        assert_eq!(cell_at(&canvas, panel.x, item.y).ch, '│');
+        assert_eq!(cell_at(&canvas, panel.x - 1, item.y).ch, '▀');
+        assert_wide_invariants(&canvas);
+    }
+}
+
+#[test]
+fn polish_inventory_last_page_keeps_scroll_hint_and_detail_at_minimum_size() {
+    for (cols, rows) in [(80, 24), (120, 40)] {
+        for (tab, tab_name) in INVENTORY_TAB_NAMES.iter().enumerate() {
+            let items = inventory_tab_items(tab);
+            let total_rows = items.len().div_ceil(GRID_COLS);
+            if total_rows <= inventory_visible_rows(rows) {
+                continue;
+            }
+            let cursor = items.len() - 1;
+            let scroll_row = inventory_scroll_limit(rows, items.len());
+            let mut canvas = test_canvas(cols, rows);
+            draw_inventory(
+                &mut canvas,
+                &InventoryView {
+                    hover: None,
+                    hover_tab: None,
+                    selected_block: items[cursor],
+                    tab,
+                    cursor,
+                    scroll_row,
+                    octant: false,
+                },
+            );
+            let ansi = canvas.to_ansi(false);
+            let expected = format!(
+                "{} 件  ·  {}-{total_rows} / {total_rows} 行",
+                items.len(),
+                scroll_row + 1
+            );
+            assert!(
+                ansi.contains(&expected),
+                "{cols}x{rows}, tab {tab}, missing {expected}"
+            );
+            assert!(ansi.contains(def(items[cursor]).name_zh));
+            assert!(ansi.contains("已装备"));
+            assert!(ansi.contains("PgUp/PgDn"));
+            assert_eq!(ansi.matches(tab_name).count(), 1);
+            let slots = inventory_slot_rects(cols, rows);
+            let slot = slots[cursor - scroll_row * GRID_COLS];
+            assert_eq!(
+                inventory_slot_at(cols, rows, slot.x, slot.y),
+                Some(cursor - scroll_row * GRID_COLS)
+            );
+            assert_wide_invariants(&canvas);
         }
     }
 }

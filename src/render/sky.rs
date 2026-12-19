@@ -19,6 +19,8 @@ pub struct SkyState {
     pub night: f32,
     pub zenith: Vec3,
     pub horizon: Vec3,
+    // Signed change from the antisolar horizon to the sunward horizon.
+    sunward_delta: Vec3,
     pub ambient: Vec3,
     pub key_dir: Vec3,
     pub key_color: Vec3,
@@ -52,10 +54,12 @@ impl SkyState {
         let night_zen = to_linear(rgb_hex(0x01040f));
         let night_hor = to_linear(rgb_hex(0x0a1937));
         let dusk_zen = to_linear(rgb_hex(0x253a74));
-        let dusk_hor = to_linear(rgb_hex(0xef8751));
+        let dusk_hor = to_linear(rgb_hex(0x7d90b6));
+        let dusk_sunward = to_linear(rgb_hex(0xef8751));
         let day_zen = to_linear(rgb_hex(0x1d67bd));
         let day_hor = to_linear(rgb_hex(0x8cc6ea));
-        let sunset_glow = smoothstep(-0.30, -0.02, elev);
+        // The warm arc is a twilight effect, not a permanent orange cast at noon.
+        let sunset_glow = smoothstep(-0.30, -0.02, elev) * (1.0 - day_w);
 
         let zenith = night_zen.lerp(dusk_zen, dusk_w).lerp(day_zen, day_w);
         let horizon = night_hor.lerp(dusk_hor, dusk_w).lerp(day_hor, day_w);
@@ -63,6 +67,9 @@ impl SkyState {
         let sun_color = to_linear(rgb_hex(0xff6b2c)).lerp(to_linear(rgb_hex(0xffefd3)), sun_height);
         let sun_core = to_linear(rgb_hex(0xffb45f)).lerp(to_linear(rgb_hex(0xfff6e2)), sun_height);
         let sun_glow = to_linear(rgb_hex(0xff7330)).lerp(to_linear(rgb_hex(0xffc88a)), sun_height);
+        // Keep this per-frame, rather than mixing the day cycle for each sky or fog ray.
+        let sunward_delta =
+            (dusk_sunward - dusk_hor) * (dusk_w * (1.0 - day_w)) + sun_glow * (sunset_glow * 0.38);
         let moon_color = to_linear(rgb_hex(0xd4e2ff));
         let moon_glow = to_linear(rgb_hex(0xa9c3f5));
 
@@ -71,14 +78,17 @@ impl SkyState {
         let day_amb = to_linear(rgb_hex(0xb0cbe3)) * 0.71;
         let ambient = night_amb.lerp(dusk_amb, dusk_w).lerp(day_amb, day_w);
 
-        let sun_strength = sun_visible * (0.94 + 0.24 * sun_height);
-        let moon_strength = (1.0 - sun_visible) * (0.12 + 0.055 * night);
-        let (key_dir, key_color) = if sun_visible >= 0.045 {
-            (sun_dir, sun_color * sun_strength)
-        } else if moon_dir.y > 0.01 {
-            (moon_dir, moon_color * moon_strength)
+        // The solar disc/glow can still be visible just below the geometric
+        // horizon, but a below-ground ray cannot be the scene's direct light.
+        // Fade both sources to zero before swapping direction. Ambient sky
+        // keeps twilight readable without an abrupt flip of surface shadows.
+        let (key_dir, key_color) = if elev > 0.0 {
+            let strength = smoothstep(0.0, 0.14, elev) * (0.94 + 0.24 * sun_height);
+            (sun_dir, sun_color * strength)
         } else {
-            (sun_dir, sun_color * sun_strength)
+            let strength =
+                smoothstep(0.0, 0.16, moon_dir.y) * (1.0 - sun_visible) * (0.12 + 0.055 * night);
+            (moon_dir, moon_color * strength)
         };
 
         let cloud_lit = to_linear(
@@ -112,6 +122,7 @@ impl SkyState {
             night,
             zenith,
             horizon,
+            sunward_delta,
             ambient,
             key_dir,
             key_color,
@@ -124,22 +135,25 @@ impl SkyState {
         }
     }
 
-    pub fn sun_sky_color(&self, dir: Vec3) -> Vec3 {
-        // Background sky without sun, moon, stars or clouds. Used for water reflection fallback.
-        let dy = dir.y;
-        let up = dy.max(0.0).powf(0.42);
-        let mut color = self.horizon.lerp(self.zenith, up);
-        if dy < 0.0 {
-            color = self
-                .horizon
-                .lerp(self.horizon * 0.45, (-dy * 3.0).clamp(0.0, 1.0));
+    #[inline]
+    fn horizon_airlight(&self, dir: Vec3) -> Vec3 {
+        // Midday and deep night have no azimuthal band, so their hot path
+        // costs no directional work. At twilight the turn to blue is gradual.
+        if self.sunset_glow <= 0.0 {
+            return self.horizon;
         }
-        let sun_side = dir.dot(self.sun_h).max(0.0);
-        let horizon_band = (-dy.abs() * 4.2).exp();
-        let glow =
-            self.sunset_glow * horizon_band * (sun_side.powi(4) * 0.30 + sun_side.powi(16) * 0.24);
-        color += self.sun_glow * glow;
-        color
+        let t = (0.5 + 0.5 * dir.dot(self.sun_h)).clamp(0.0, 1.0);
+        self.horizon + self.sunward_delta * (t * t * (3.0 - 2.0 * t))
+    }
+
+    pub fn sun_sky_color(&self, dir: Vec3) -> Vec3 {
+        // Sky and reflected sky share the same warm/cool horizon as distant geometry.
+        let horizon = self.horizon_airlight(dir);
+        if dir.y < 0.0 {
+            horizon * (1.0 - 0.55 * (-dir.y * 3.0).clamp(0.0, 1.0))
+        } else {
+            horizon.lerp(self.zenith, dir.y.powf(0.42))
+        }
     }
 
     pub(super) fn haze(&self, distance: f32, mid_y: f32) -> f32 {
@@ -151,13 +165,10 @@ impl SkyState {
     }
 
     pub fn fog_color(&self, dir: Vec3) -> Vec3 {
-        let base = self
-            .horizon
-            .lerp(self.zenith, 0.06)
-            .lerp(self.ambient, 0.24 * self.twilight);
-        let sun_side = dir.dot(self.sun_h).max(0.0);
-        let glow = self.sunset_glow * sun_side.powi(3) * 0.36;
-        base + self.sun_glow * glow
+        // Distant terrain meets the clear sky at exactly the same color
+        // on the horizon; a steep upward sightline picks up some zenith light.
+        self.horizon_airlight(dir)
+            .lerp(self.zenith, 0.14 * dir.y.max(0.0))
     }
 
     pub fn sky_color(&self, dir: Vec3, origin: Vec3, clouds: &Perlin, time: f32) -> Vec3 {
@@ -337,4 +348,55 @@ fn star_field(dir: Vec3, time: f32) -> Vec3 {
         light += star_color * intensity;
     }
     light * 1.45
+}
+
+#[cfg(test)]
+mod atmosphere_tests {
+    use super::*;
+
+    #[test]
+    fn sunset_is_directional_and_does_not_tint_noon() {
+        let dawn = SkyState::new(6.0);
+        let facing = dawn.sun_sky_color(dawn.sun_h);
+        let away = dawn.sun_sky_color(-dawn.sun_h);
+        assert!(facing.x > facing.z * 2.0, "sunward horizon: {facing:?}");
+        assert!(away.z > away.x * 1.35, "antisolar horizon: {away:?}");
+        let noon = SkyState::new(12.0);
+        assert_eq!(noon.sunset_glow, 0.0);
+        assert_eq!(
+            noon.sun_sky_color(noon.sun_h),
+            noon.sun_sky_color(-noon.sun_h)
+        );
+    }
+
+    #[test]
+    fn distant_haze_and_clear_horizon_share_an_airlight_color() {
+        for hour in [0.0, 5.7, 6.0, 7.0, 12.0, 18.2, 23.99] {
+            let sky = SkyState::new(hour);
+            for dir in [sky.sun_h, -sky.sun_h, sky.sun_h.cross(Vec3::UP)] {
+                let delta = sky.sun_sky_color(dir) - sky.fog_color(dir);
+                assert!(
+                    delta.length() < 0.005,
+                    "{hour}h surface/sky mismatch: {delta:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn direct_light_fades_through_the_horizon_before_changing_direction() {
+        for hour in [5.99, 6.0, 6.01, 17.99, 18.0, 18.01] {
+            let sky = SkyState::new(hour);
+            assert!(sky.key_dir.y >= -1e-6, "{hour}h uses an underground light");
+            assert!(
+                sky.key_color.length() < 0.01,
+                "{hour}h direct light spike {:?}",
+                sky.key_color
+            );
+            assert!(
+                sky.ambient.length() > 0.10,
+                "twilight still needs diffuse light"
+            );
+        }
+    }
 }

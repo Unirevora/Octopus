@@ -671,6 +671,7 @@ mod flora;
 use flora::*;
 
 mod save;
+pub(crate) use save::replace_file;
 #[allow(unused_imports)]
 pub use save::save_world;
 pub use save::{

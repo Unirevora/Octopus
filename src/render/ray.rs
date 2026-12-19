@@ -350,6 +350,21 @@ pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, 
     let mut water_len = 0.0f32;
     let blocks = env.world.blocks_raw();
     let solid_bits = &env.grids.solid_bits;
+    let escape_y = if step_y > 0 && depth == 0 && !underwater {
+        let q = usize::from(dir.x < 0.0) | (usize::from(dir.z < 0.0) << 1);
+        let slope = dir.y / dir.x.abs().max(dir.z.abs()).max(1e-8);
+        let slopes = &env.grids.sky_slopes[q];
+        let start = (y.max(0) as usize).min(slopes.len() - 1);
+        if slope > slopes[start] {
+            let sky = env.sky.sky_color(dir, origin, env.clouds, env.time);
+            return sky.max_elem(Vec3::ZERO) + shafts(env, origin, dir, max_dist);
+        }
+        slopes.partition_point(|&limit| limit >= slope) as i32
+    } else if step_y > 0 && depth != 0 {
+        env.grids.visible_top
+    } else {
+        i32::MAX
+    };
     loop {
         let block = if (y as u32) < crate::world::WORLD_Y as u32 {
             if ((x as u32) | (z as u32)) < crate::world::WORLD_X as u32 {
@@ -495,6 +510,12 @@ pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, 
             let t_next = t_max_y;
             t_max_y += inv_y;
             y += step_y;
+            if y >= escape_y {
+                if block == WATER {
+                    water_len += (t_next.min(max_dist) - t).max(0.0);
+                }
+                break;
+            }
             cell += step_y << Y_STRIDE_SHIFT;
             (t_next, 1, step_y)
         } else {

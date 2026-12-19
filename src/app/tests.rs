@@ -3,10 +3,13 @@ use crate::block::{BRICK, PLANKS};
 use crate::world::load_world;
 
 fn test_app() -> App {
-    let world = World::generate(100);
+    test_app_with_world(World::generate(100), None)
+}
+
+fn test_app_with_world(world: World, loaded_meta: Option<SaveMeta>) -> App {
     App::new(AppOptions {
         world,
-        loaded_meta: None,
+        loaded_meta,
         save_path: std::env::temp_dir().join("octopus-app-test.octo"),
         no_save: true,
         backup_pending: false,
@@ -23,6 +26,35 @@ fn test_app() -> App {
         startup_note: None,
         initial_toast: None,
     })
+}
+
+#[test]
+fn regression_saving_at_flight_ceiling_restores_the_same_position() {
+    let path = std::env::temp_dir().join(format!(
+        "octopus-flight-ceiling-{}.octo",
+        std::process::id()
+    ));
+    let mut app = test_app();
+    app.save_path = path.clone();
+    app.no_save = false;
+    app.player.flying = true;
+    app.player.pos.y = WORLD_Y as f32 + 9.0;
+    let up = MoveInput {
+        jump: true,
+        ..Default::default()
+    };
+    for _ in 0..16 {
+        update_player(&mut app.player, &app.world, up, 0.08);
+    }
+    let expected = app.player.pos;
+    assert!(expected.y > WORLD_Y as f32 + 10.0);
+    assert!(app.save_current(false));
+    drop(app);
+    let (world, meta) = load_world(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let restored = test_app_with_world(world, Some(meta));
+    assert_eq!(restored.player.pos, expected);
+    assert!(restored.player.flying);
 }
 
 fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
@@ -47,15 +79,16 @@ fn hud_toggle_keeps_warning_messages_and_resets_on_input() {
             .map(|c| c.ch)
             .collect::<String>()
     };
-    assert!(text(&mut app).contains("1/12"));
+    let first_page = format!("1/{PALETTE_PAGES}");
+    assert!(text(&mut app).contains(first_page.as_str()));
     app.handle_key(key);
     assert!(app.hud_hidden);
     assert_eq!(app.hud_idle, 0.0);
-    assert!(!text(&mut app).contains("1/12"));
+    assert!(!text(&mut app).contains(first_page.as_str()));
     app.toast("warning", ToastTone::Warn);
     assert!(text(&mut app).contains("warning"));
     app.handle_key(key);
-    assert!(text(&mut app).contains("1/12"));
+    assert!(text(&mut app).contains(first_page.as_str()));
 }
 
 #[test]
@@ -233,7 +266,6 @@ fn creating_new_world_saves_and_backs_up_current_progress() {
     app.mined = 3;
     assert!(app.save_current(false));
     app.world.set(81, 50, 80, BRICK);
-    app.dirty = true;
     app.generate_new_world(42, ConfirmFrom::Paused);
 
     assert_eq!(app.seed(), 42);
@@ -495,6 +527,29 @@ fn command_input_handles_chinese_ime_text_and_executes() {
     assert_eq!(app.slot, 0);
     assert_eq!(HOTBARS[0][0], crate::block::GRASS);
 
+    // A newly equipped high-ID block must be placeable through ordinary mouse input.
+    app.execute_command("/give 黑色陶瓦".into(), 0, None, None, None);
+    assert_eq!(
+        palette_block(app.page, app.slot),
+        Some(crate::block::BLACK_TERRACOTTA)
+    );
+    aim_at_edit_blocks(&mut app, &[(80, 56, 78)]);
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Right));
+    app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Right));
+    assert_eq!(app.world.get(80, 56, 79), crate::block::BLACK_TERRACOTTA);
+    app.execute_command(
+        "/fill 82 56 78 83 56 78 cut_copper".into(),
+        0,
+        None,
+        None,
+        None,
+    );
+    for x in 82..=83 {
+        assert_eq!(app.world.get(x, 56, 78), crate::block::CUT_COPPER);
+    }
+    app.execute_command("/setblock 82 56 78 石英柱".into(), 0, None, None, None);
+    assert_eq!(app.world.get(82, 56, 78), crate::block::QUARTZ_PILLAR);
+
     // Invalid commands keep the input open with inline feedback; Esc cancels.
     app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
     app.handle_paste("unknown-command");
@@ -579,13 +634,14 @@ fn inventory_tabs_switch_categories_and_move_grid_cursor() {
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.inventory_cursor, 27);
 
-    app.inventory_cursor = 43;
+    let last_natural = inventory_tab_items(2).len() - 1;
+    app.inventory_cursor = last_natural;
     app.ensure_inventory_visible();
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.inventory_cursor, 0);
     assert_eq!(app.inventory_scroll, 0);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 43);
+    assert_eq!(app.inventory_cursor, last_natural);
 
     // 1–9 selects the column in the cursor's row.
     app.inventory_cursor = 10;
@@ -605,12 +661,15 @@ fn inventory_mouse_wheel_switches_tabs_and_scrolls_compact_grid() {
     app.viewport_rows = 45;
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     assert_eq!(app.inventory_tab, 2);
+    // Natural Blocks now exceeds one desktop grid. A short tab still wraps.
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.inventory_tab, 3);
+    assert_eq!((app.inventory_tab, app.inventory_scroll), (2, 1));
+    app.select_inventory_tab(3);
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.inventory_tab, 0, "wheel wraps tabs when the grid fits");
+    assert_eq!(app.inventory_tab, 0, "a short tab wraps forward");
+    app.select_inventory_tab(3);
     app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
-    assert_eq!(app.inventory_tab, 3, "wheel wraps tabs backwards");
+    assert_eq!(app.inventory_tab, 2, "a short tab moves backwards");
     assert_eq!(app.page, 0, "inventory tabs do not mutate the hotbar page");
 
     let mut compact = test_app();
@@ -629,15 +688,19 @@ fn inventory_mouse_wheel_switches_tabs_and_scrolls_compact_grid() {
     assert_eq!(compact.inventory_cursor, 9);
     compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
     assert_eq!(compact.inventory_scroll, 2);
-    compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    let last_row =
+        overlays::inventory_scroll_limit(compact.viewport_rows, inventory_tab_items(2).len());
+    for _ in 0..=last_row {
+        compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
+    }
     assert_eq!(
-        compact.inventory_scroll, 2,
-        "scrolling clamps at the last row range"
+        compact.inventory_scroll, last_row,
+        "wheel stops at the last visible row"
     );
-    compact.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    for _ in 0..=last_row {
+        compact.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    }
     assert_eq!(compact.inventory_scroll, 0);
-    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.inventory_tab, 0);
 }
 
 #[test]
@@ -752,7 +815,6 @@ fn save_failure_keeps_session_until_retry_or_explicit_discard() {
     app.save_path = directory.clone();
     app.no_save = false;
     app.enter_playing();
-    app.dirty = true;
     app.auto_save_clock = AUTOSAVE_INTERVAL;
     app.update(0.01);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -764,13 +826,18 @@ fn save_failure_keeps_session_until_retry_or_explicit_discard() {
         app.save_in_flight.is_none(),
         "background save should finish"
     );
-    assert!(app.dirty);
+    assert!(app.saved_revision.is_none());
     assert!(app.toast.as_ref().unwrap().text.contains("自动保存失败"));
     let discard = KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE);
     app.open_paused();
     assert_eq!(app.handle_key(discard), AppSignal::Continue);
     assert_eq!(app.activate_pause_item(6), AppSignal::Continue);
     assert_eq!(app.mode, Mode::Paused);
+    assert!(app.save_status.as_ref().unwrap().contains("F10"));
+    let retry = KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE);
+    assert_eq!(app.handle_key(retry), AppSignal::Continue);
+    assert_eq!(app.handle_key(discard), AppSignal::Continue);
+    wait_for_background_save(&mut app);
     assert!(app.save_status.as_ref().unwrap().contains("F10"));
     assert_eq!(app.handle_key(discard), AppSignal::Quit);
     app.save_path = directory.join("retry.octo");
@@ -1013,7 +1080,6 @@ fn seed_command_saves_current_progress_before_switching() {
         initial_toast: None,
     });
     app.world.set(40, 40, 40, BRICK);
-    app.dirty = true;
     app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
     app.handle_paste("seed 2026");
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -1064,7 +1130,6 @@ fn background_autosave_uses_delta_after_first_full_snapshot() {
         initial_toast: None,
     });
     app.world.set(80, 50, 80, PLANKS);
-    app.dirty = true;
     app.auto_save_clock = AUTOSAVE_INTERVAL;
     app.update(0.01);
     assert!(
@@ -1074,11 +1139,10 @@ fn background_autosave_uses_delta_after_first_full_snapshot() {
     wait_for_background_save(&mut app);
     let first = app.save_stats();
     assert_eq!((first.full_saves, first.delta_saves), (1, 0));
-    assert!(!app.dirty);
+    assert_eq!(app.saved_revision, Some(app.world.revision()));
     assert_eq!(load_world(&save_path).unwrap().0.get(80, 50, 80), PLANKS);
 
     app.world.set(81, 50, 80, BRICK);
-    app.dirty = true;
     app.auto_save_clock = AUTOSAVE_INTERVAL;
     app.update(0.01);
     wait_for_background_save(&mut app);
@@ -1086,6 +1150,19 @@ fn background_autosave_uses_delta_after_first_full_snapshot() {
     assert_eq!((second.full_saves, second.delta_saves), (1, 1));
     let (saved, _) = load_world(&save_path).unwrap();
     assert_eq!(saved.get(80, 50, 80), PLANKS);
+    assert_eq!(saved.get(81, 50, 80), BRICK);
+    drop(saved);
+
+    // A player who only explores still needs a checkpoint.
+    app.time_frozen = true;
+    app.hour = 5.25;
+    app.auto_save_clock = AUTOSAVE_INTERVAL;
+    app.update(0.01);
+    wait_for_background_save(&mut app);
+    assert_eq!(app.save_stats().delta_saves, 2);
+    let (saved, meta) = load_world(&save_path).unwrap();
+    assert_eq!(meta.hour, 5.25);
+    assert!(meta.time_frozen);
     assert_eq!(saved.get(81, 50, 80), BRICK);
     let _ = fs::remove_dir_all(&directory);
 }
@@ -1110,4 +1187,66 @@ fn modal_scenes_reuse_cached_background_and_refresh_periodically() {
         app.preferred_frame_duration(Duration::from_millis(16)),
         Duration::from_millis(16)
     );
+}
+
+#[test]
+fn losing_focus_releases_controls_and_ignores_pending_pointer_events() {
+    let mut app = test_app();
+    app.enter_playing();
+    app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::SHIFT));
+    app.held_mouse = Some(MouseButton::Left);
+    app.edge_steer = Some((1.0, 0.0));
+    app.set_terminal_focus(false);
+    assert!(!app.held_char('w'));
+    assert!(app.held_mouse.is_none());
+    assert!(app.edge_steer.is_none());
+    assert!(!app.cursor_hidden);
+    app.handle_pointer_event(pointer::PointerEvent::WheelDown);
+    assert_eq!(app.slot, 0);
+    app.set_terminal_focus(true);
+    assert!(app.cursor_hidden);
+    app.handle_pointer_event(pointer::PointerEvent::WheelDown);
+    assert_eq!(app.slot, 1);
+}
+
+#[test]
+fn failed_automatic_save_resolves_pending_manual_status_and_worker_loss_invalidates_base() {
+    let mut app = test_app();
+    app.saved_revision = Some(7);
+    app.save_in_flight = Some(SaveFlavor::Auto);
+    app.save_queued = Some(SaveFlavor::Explicit);
+    app.save_status = Some("正在保存…".into());
+    assert!(!app.finish_save(Ok(crate::save_service::SaveOutcome {
+        revision: 8,
+        result: Err(std::io::Error::other("disk full")),
+        elapsed: Duration::ZERO,
+        delta: true,
+    })));
+    assert!(app.save_status.as_ref().unwrap().contains("disk full"));
+    assert_eq!(app.saved_revision, Some(7));
+    assert!(app.save_queued.is_none());
+    app.save_in_flight = Some(SaveFlavor::Auto);
+    assert!(!app.finish_save(Err(std::io::Error::other("worker stopped"))));
+    assert!(app.saved_revision.is_none());
+}
+
+#[test]
+fn fill_only_counts_new_non_air_blocks_as_placements() {
+    let mut app = test_app();
+    let fill = |block| CommandAction::Fill {
+        x1: 80,
+        x2: 81,
+        y1: 100,
+        y2: 100,
+        z1: 80,
+        z2: 80,
+        block,
+    };
+    for block in [BRICK, BRICK, crate::block::AIR] {
+        assert!(app.apply_command(fill(block)).is_ok());
+        assert_eq!(app.placed, 2);
+    }
+    app.placed = u64::MAX;
+    assert!(app.apply_command(fill(BRICK)).is_ok());
+    assert_eq!(app.placed, u64::MAX);
 }

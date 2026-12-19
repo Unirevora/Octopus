@@ -147,7 +147,6 @@ mod platform {
         fn SetLayeredWindowAttributes(window: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
         fn SetWindowLongPtrW(window: Hwnd, index: i32, value: isize) -> isize;
         fn IsIconic(window: Hwnd) -> i32;
-        fn GetClassNameW(window: Hwnd, class_name: *mut u16, max_count: i32) -> i32;
         fn SetTimer(window: Hwnd, id: usize, elapse: u32, callback: *mut c_void) -> usize;
         fn PostMessageW(window: Hwnd, message: u32, wparam: Wparam, lparam: Lparam) -> i32;
         fn GetMessageW(message: *mut Msg, window: Hwnd, min: u32, max: u32) -> i32;
@@ -215,21 +214,6 @@ mod platform {
         unsafe { GetAncestor(window, GA_ROOT) }
     }
 
-    fn is_terminal_window(window: Hwnd) -> bool {
-        if window.is_null() {
-            return false;
-        }
-        let mut buffer = [0u16; 96];
-        // SAFETY: `window` is a non-null HWND, `buffer` is a valid writable
-        // UTF-16 buffer of 96 elements, and Win32 writes at most that many.
-        let len = unsafe { GetClassNameW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
-        if len <= 0 {
-            return false;
-        }
-        let class_name = String::from_utf16_lossy(&buffer[..len as usize]);
-        class_name == "CASCADIA_HOSTING_WINDOW_CLASS" || class_name == "ConsoleWindowClass"
-    }
-
     fn set_overlay_cursor_hidden() {
         // SAFETY: SetCursor is a simple Win32 setter; passing a null HCURSOR
         // is explicitly allowed to hide the cursor until the next set.
@@ -240,18 +224,15 @@ mod platform {
 
     /// # Safety
     ///
-    /// `window` must be the live overlay HWND owned by the overlay thread and
-    /// `target` must be a valid mutable reference owned by that thread. All
-    /// Win32 calls inside run on the UI thread that created the window.
-    unsafe fn sync_overlay(window: Hwnd, target: &mut Hwnd) {
+    /// `window` must be the live overlay HWND owned by this thread.
+    unsafe fn sync_overlay(window: Hwnd) {
         let foreground = root_window(GetForegroundWindow());
-        if is_terminal_window(foreground) {
-            *target = foreground;
-        }
+        // Use the same terminal as the IME, even after switching to another console.
+        let target = crate::ime::terminal_handle() as Hwnd;
         let active = CAPTURED.load(Ordering::Relaxed)
             && !target.is_null()
-            && foreground == *target
-            && IsIconic(*target) == 0;
+            && foreground == target
+            && IsIconic(target) == 0;
         if !active {
             if VISIBLE.swap(false, Ordering::Relaxed) {
                 ReleaseCapture();
@@ -267,7 +248,7 @@ mod platform {
             right: 0,
             bottom: 0,
         };
-        if GetClientRect(*target, &mut rect) == 0 {
+        if GetClientRect(target, &mut rect) == 0 {
             return;
         }
         let width = rect.right - rect.left;
@@ -276,11 +257,11 @@ mod platform {
             return;
         }
         let mut origin = Point { x: 0, y: 0 };
-        if ClientToScreen(*target, &mut origin) == 0 {
+        if ClientToScreen(target, &mut origin) == 0 {
             return;
         }
 
-        SetWindowLongPtrW(window, GWLP_HWNDPARENT, *target as isize);
+        SetWindowLongPtrW(window, GWLP_HWNDPARENT, target as isize);
         SetWindowPos(
             window,
             HWND_TOP,
@@ -407,7 +388,7 @@ mod platform {
         }
     }
 
-    fn run_overlay(initial_target: Hwnd) {
+    fn run_overlay() {
         thread::sleep(Duration::from_millis(20));
         // SAFETY: This block runs on the dedicated overlay thread that owns
         // every Win32 object it creates. The wide strings outlive the window
@@ -450,18 +431,13 @@ mod platform {
             OVERLAY.store(window as isize, Ordering::SeqCst);
             SetLayeredWindowAttributes(window, 0, 1, LWA_ALPHA);
 
-            let mut target = if is_terminal_window(initial_target) {
-                initial_target
-            } else {
-                ptr::null_mut()
-            };
             SetTimer(window, 1, 8, ptr::null_mut());
-            sync_overlay(window, &mut target);
+            sync_overlay(window);
 
             let mut message: Msg = std::mem::zeroed();
             while GetMessageW(&mut message, window, 0, 0) > 0 {
                 if message.message == WM_APP_SYNC || message.message == WM_TIMER {
-                    sync_overlay(window, &mut target);
+                    sync_overlay(window);
                     continue;
                 }
                 DispatchMessageW(&message);
@@ -478,12 +454,9 @@ mod platform {
         if OVERLAY.load(Ordering::SeqCst) != 0 {
             return;
         }
-        // SAFETY: GetForegroundWindow takes no arguments and returns a
-        // nullable HWND, which root_window explicitly tolerates.
-        let initial = root_window(unsafe { GetForegroundWindow() }) as isize;
         let _ = thread::Builder::new()
             .name("octopus-pointer".to_string())
-            .spawn(move || run_overlay(initial as Hwnd));
+            .spawn(run_overlay);
     }
 
     pub fn recenter() -> bool {
@@ -494,8 +467,8 @@ mod platform {
         // the Rect/Point structs are valid writable out-parameters and
         // SetCursorPos only takes screen coordinates.
         unsafe {
-            let window = GetForegroundWindow();
-            if window.is_null() {
+            let window = root_window(GetForegroundWindow());
+            if window.is_null() || window as isize != crate::ime::terminal_handle() {
                 return false;
             }
             let mut rect = Rect {

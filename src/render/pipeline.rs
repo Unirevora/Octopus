@@ -273,8 +273,9 @@ impl Renderer {
 
         let sky = SkyState::new(hour);
         let basis = camera.basis(width_px, height_px, pixel_aspect);
-        self.caches.begin_frame();
+        self.caches.sync_world(world.render_key());
         self.grids.sync_parallel(world, &self.pool);
+        self.grids.prepare_visible_top(camera.pos, view_distance);
         let camera_underwater = world.voxel_ray(
             camera.pos.x.floor() as i32,
             camera.pos.y.floor() as i32,
@@ -306,6 +307,15 @@ impl Renderer {
         } else {
             0.0
         };
+        let light_samples = light_disc(sky.key_dir, phase).map(LightRay::new);
+        let key_ray = LightRay::new(sky.key_dir);
+        // Use a lower bound for the entire light disc, independent of its
+        // rotating sample pattern. Each ray still checks its actual slope.
+        let light = sky.key_dir;
+        let rise = ((light.y - 0.023) * (1 << TILE_SHIFT) as f32 * 15.9
+            / (light.x.abs() + light.z.abs() + 0.046))
+            .clamp(0.0, 128.0) as u16;
+        self.grids.prepare_shadows(rise / 4 * 4);
         let env = TraceEnv {
             world,
             grids: &self.grids,
@@ -315,9 +325,9 @@ impl Renderer {
             time,
             camera_underwater,
             reflection_distance,
-            light_samples: light_disc(sky.key_dir, phase).map(LightRay::new),
+            light_samples,
             sun_ray: LightRay::new(sky.sun_dir),
-            key_ray: LightRay::new(sky.key_dir),
+            key_ray,
             texels_per_unit: 32.0 * basis.tan_half_y / height_px as f32,
         };
 

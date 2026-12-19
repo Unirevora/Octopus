@@ -25,6 +25,7 @@ pub(super) struct LightRay {
     inv_x: f32,
     inv_y: f32,
     inv_z: f32,
+    pub(super) rise: u16,
 }
 
 impl LightRay {
@@ -74,6 +75,9 @@ impl LightRay {
             inv_x,
             inv_y,
             inv_z,
+            // Round down and allow for floating-point drift over the light path.
+            rise: (dir.y * (1 << TILE_SHIFT) as f32 * 15.9 / (dir.x.abs() + dir.z.abs()).max(1e-6))
+                .clamp(0.0, 128.0) as u16,
         }
     }
 }
@@ -159,6 +163,7 @@ pub(super) fn light_visibility(
     let mut tile_top = tile_top_at(tiles, tx, tz);
     let mut col_top = column_top_at(tops, x, z);
     let mut visibility = 1.0;
+    let bounded = grids.shadow_rise != 0 && ray.rise >= grids.shadow_rise;
     loop {
         if y >= crate::world::WORLD_Y as i32 {
             if step_y >= 0 {
@@ -167,6 +172,12 @@ pub(super) fn light_visibility(
         } else if y < 0 {
             return 0.0;
         } else if step_y >= 0 && y >= tile_top as i32 {
+            if bounded
+                && ((tx as u32) | (tz as u32)) < TILE_GRID as u32
+                && y >= grids.shadow_tops[tx as usize + tz as usize * TILE_GRID] as i32
+            {
+                return visibility;
+            }
             loop {
                 let t;
                 if t_max_x <= t_max_y && t_max_x <= t_max_z {

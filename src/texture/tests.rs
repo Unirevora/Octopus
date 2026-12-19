@@ -120,7 +120,17 @@ fn sample_is_deterministic_and_seed_bound() {
 
 #[test]
 fn boundaries_and_invalid_inputs_are_safe() {
-    for block in [AIR, GRASS, COBBLE, LEAVES, GLASS, ICE, CACTUS, 200, 255] {
+    for block in [
+        AIR,
+        GRASS,
+        COBBLE,
+        LEAVES,
+        GLASS,
+        ICE,
+        CACTUS,
+        LAST_BLOCK_ID,
+        EMPTY_SLOT,
+    ] {
         for face in [SIDE_Z, SIDE_X, TOP, BOTTOM, FaceInfo { axis: 9, neg: true }] {
             for (u, v) in [
                 (0.0, 0.0),
@@ -148,7 +158,7 @@ fn boundaries_and_invalid_inputs_are_safe() {
     assert_eq!(top_a.color, top_b.color);
 
     assert_eq!(sample(AIR, SIDE_Z, 0.5, 0.5, 0, 0, 0).alpha, 0.0);
-    let unknown = sample(250, SIDE_Z, 0.5, 0.5, 0, 0, 0);
+    let unknown = sample(EMPTY_SLOT, SIDE_Z, 0.5, 0.5, 0, 0, 0);
     assert_eq!(unknown.color, Vec3::new(1.0, 0.0, 1.0));
     assert_eq!(unknown.alpha, 1.0);
 }
@@ -881,7 +891,7 @@ fn ui_outputs_are_finite_consistent_and_palette_controlled() {
     }
 
     assert_eq!(average_color(AIR), Vec3::ZERO);
-    assert_eq!(average_color(250), Vec3::new(1.0, 0.0, 1.0));
+    assert_eq!(average_color(EMPTY_SLOT), Vec3::new(1.0, 0.0, 1.0));
     assert_eq!(icon_pixels(AIR), [Vec3::ZERO; 4]);
 }
 
@@ -950,6 +960,12 @@ fn all_texture_pixels_match_pinned_fnv_hash() {
     ];
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for block in 0..COUNT {
+        if block == EXPANSION_START {
+            assert_eq!(hash, 0x7f30_a2a0_c35a_02ef, "legacy pixels");
+        }
+        if block == POLISHED_TUFF {
+            assert_eq!(hash, 0x1f39_c0fc_d894_9e7b, "first expansion pixels");
+        }
         for face in faces {
             for ty in 0..16 {
                 for tx in 0..16 {
@@ -984,5 +1000,58 @@ fn all_texture_pixels_match_pinned_fnv_hash() {
             }
         }
     }
-    assert_eq!(hash, 0x7f30_a2a0_c35a_02ef);
+    assert_eq!(hash, 0x24d9_a04a_02cf_7bf5, "extended atlas");
+}
+
+#[test]
+fn expansion_has_textured_building_materials_and_directional_faces() {
+    use std::collections::HashSet;
+    let mut faces = HashSet::new();
+    for block in EXPANSION_START..COUNT {
+        let texels = grid_texels(block, SIDE_Z, 0, 0, 0);
+        let mut signature = 0xcbf2_9ce4_8422_2325u64;
+        for t in &texels {
+            assert_eq!(t.alpha, 1.0);
+            assert_finite_in_range(t.color);
+            assert_ne!(t.color, Vec3::new(1., 0., 1.), "fallback: {block}");
+            for channel in [t.color.x, t.color.y, t.color.z] {
+                fnv_mix(&mut signature, channel);
+            }
+        }
+        assert!(faces.insert(signature), "duplicate side texture: {block}");
+        assert!(unique_colors(&grid_colors(block, SIDE_Z, 0, 0, 0)) >= 3);
+    }
+    let column = grid_colors(QUARTZ_PILLAR, SIDE_Z, 0, 0, 0);
+    let stripe = (0..16)
+        .map(|x| (0..16).map(|y| luma(column[y * 16 + x])).sum::<f32>() / 16.)
+        .collect::<Vec<_>>();
+    let across = (stripe[1] - stripe[2])
+        .abs()
+        .max((stripe[0] - stripe[1]).abs());
+    assert!(across > 0.025, "the pillar has no vertical fluting");
+    assert_ne!(column, grid_colors(QUARTZ_PILLAR, TOP, 0, 0, 0));
+    assert!(emissive(SHROOMLIGHT) > 0.8 && emissive(OCHRE_FROGLIGHT) > 0.8);
+    assert_eq!(emissive(WHITE_CONCRETE), 0.);
+}
+
+#[test]
+fn building_expansion_has_end_grain_and_distinct_glaze_patterns() {
+    // 205 is stripped oak. The exposed cross-section and vertical grain
+    // must remain different even when no external resource pack is installed.
+    assert!(
+        grid_colors(205, TOP, 0, 0, 0) != grid_colors(205, SIDE_Z, 0, 0, 0),
+        "stripped oak end grain is missing"
+    );
+    let mut motifs = std::collections::HashSet::new();
+    for id in 239..=254 {
+        let tile = grid_colors(id, SIDE_Z, 0, 0, 0);
+        let palette_size = unique_colors(&tile);
+        assert!(
+            (6..=18).contains(&palette_size),
+            "glazed tile {id}: {palette_size} tones"
+        );
+        let threshold = luma(mean_color(&tile));
+        let mask: Vec<_> = tile.iter().map(|&c| luma(c) > threshold).collect();
+        assert!(motifs.insert(mask), "glazed tile {id} repeats an ornament");
+    }
 }

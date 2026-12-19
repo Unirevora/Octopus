@@ -20,7 +20,7 @@ fn invalid_data(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-fn encode_blocks(blocks: &[u8]) -> Vec<u8> {
+pub fn encode_save_blocks(blocks: &[u8]) -> (u8, Vec<u8>) {
     let mut out = Vec::new();
     let mut index = 0usize;
     while index < blocks.len() {
@@ -30,11 +30,16 @@ fn encode_blocks(blocks: &[u8]) -> Vec<u8> {
         {
             run += 1;
         }
+        if out.len() + 3 >= blocks.len() {
+            // RLE can only grow. Stop before noisy data expands to 3x the world.
+            drop(out);
+            return (0, blocks.to_vec());
+        }
         out.push(value);
         out.extend_from_slice(&(run as u16).to_le_bytes());
         index += run;
     }
-    out
+    (1, out)
 }
 
 fn decode_blocks(encoded: &[u8], expected: usize) -> io::Result<Vec<u8>> {
@@ -56,15 +61,6 @@ fn decode_blocks(encoded: &[u8], expected: usize) -> io::Result<Vec<u8>> {
         return Err(invalid_data("存档方块数量不正确"));
     }
     Ok(blocks)
-}
-
-pub fn encode_save_blocks(blocks: &[u8]) -> (u8, Vec<u8>) {
-    let compressed = encode_blocks(blocks);
-    if compressed.len() < blocks.len() {
-        (1, compressed)
-    } else {
-        (0, blocks.to_vec())
-    }
 }
 
 pub fn decode_save_blocks(encoding: u8, payload: &[u8], expected: usize) -> io::Result<Vec<u8>> {
@@ -134,7 +130,7 @@ pub fn backup_world(source: &Path, destination: &Path) -> io::Result<()> {
 }
 
 // Keep the previous file intact until the complete replacement is on disk.
-pub(super) fn replace_file(
+pub(crate) fn replace_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {

@@ -2,9 +2,9 @@ use crate::block::{
     def, inventory_tab_items, is_environment_plant, INVENTORY_TAB_COUNT, INVENTORY_TAB_NAMES,
 };
 use crate::screens::{
-    best_octant, cube_pixels, draw_panel_shell, draw_rule, plant_pixels, C_AQUA, C_CORAL, C_CREAM,
-    C_DIM, C_GOLD, C_INK, C_MINT, C_MUTED, C_PANEL, C_PANEL_HI, C_PANEL_ROW, C_RULE, C_SLOT_BOTTOM,
-    C_SLOT_TOP,
+    best_octant, cube_pixels, draw_focus_row, draw_panel_shell, draw_rule, plant_pixels, C_AQUA,
+    C_CORAL, C_CREAM, C_DIM, C_FOCUS, C_GOLD, C_INK, C_MINT, C_MUTED, C_PANEL, C_PANEL_HI,
+    C_PANEL_ROW, C_RULE, C_SLOT_BOTTOM, C_SLOT_TOP,
 };
 use crate::ui::{char_width, draw_spans, Canvas, Rgb, Style};
 use std::cell::RefCell;
@@ -35,7 +35,6 @@ pub const SETTINGS_ROWS: usize = 5;
 const SETTINGS_PANEL_H: i32 = 18;
 
 const C_INPUT_BG: Rgb = [13, 29, 45];
-const C_INK_SOFT: Rgb = [70, 86, 96];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -98,6 +97,16 @@ fn prefix_by_width(text: &str, max_w: i32) -> (&str, i32) {
     (&text[..end], used)
 }
 
+fn fitted_prefix(text: &str, max_w: i32, ellipsis: bool) -> (&str, i32, bool) {
+    let (prefix, width) = prefix_by_width(text, max_w);
+    if ellipsis && max_w > 0 && prefix.len() < text.len() {
+        let (short, width) = prefix_by_width(text, max_w - 1);
+        (short, width + 1, true)
+    } else {
+        (prefix, width, false)
+    }
+}
+
 fn draw_text_fitted(
     canvas: &mut Canvas,
     x: i32,
@@ -107,22 +116,12 @@ fn draw_text_fitted(
     style: Style,
     ellipsis: bool,
 ) -> i32 {
-    let (prefix, width) = prefix_by_width(text, max_w);
-    if prefix.len() >= text.len() {
-        canvas.put_text(x, y, prefix, style);
-        return width;
+    let (prefix, width, truncated) = fitted_prefix(text, max_w, ellipsis);
+    canvas.put_text(x, y, prefix, style);
+    if truncated {
+        canvas.set_cell(x + width - 1, y, '…', style);
     }
-    if max_w <= 0 {
-        return 0;
-    }
-    if !ellipsis {
-        canvas.put_text(x, y, prefix, style);
-        return width;
-    }
-    let (short, short_w) = prefix_by_width(text, max_w - 1);
-    canvas.put_text(x, y, short, style);
-    canvas.put_text(x + short_w, y, "…", style);
-    short_w + 1
+    width
 }
 
 #[derive(Clone, Copy)]
@@ -482,31 +481,28 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
     let body_y = metrics.body_y;
     let tab = view.tab.min(INVENTORY_TAB_COUNT - 1);
     let items = inventory_tab_items(tab);
-    let tab_name = INVENTORY_TAB_NAMES[tab];
     let max_scroll = inventory_scroll_limit(rows, items.len());
     let scroll_row = view.scroll_row.min(max_scroll);
     draw_panel_shell(canvas, px, body_y, panel.w, metrics.body_h);
 
     canvas.put_text(px + 5, body_y + 1, "物品栏", Style::fg_bold(C_CREAM));
     let total_rows = items.len().div_ceil(GRID_COLS);
-    let indicator = if items.is_empty() {
-        format!("{tab_name}  0 件")
-    } else if total_rows > metrics.visible_rows {
+    let indicator = if max_scroll > 0 {
         format!(
-            "{tab_name}  {}-{} / {} 行",
+            "{} 件  ·  {}-{} / {total_rows} 行",
+            items.len(),
             scroll_row + 1,
             (scroll_row + metrics.visible_rows).min(total_rows),
-            total_rows
         )
     } else {
-        format!("{tab_name}  {} 件", items.len())
+        format!("{} 件", items.len())
     };
     let indicator_w = Canvas::text_width(&indicator) as i32;
     canvas.put_text(
         px + panel.w - 5 - indicator_w,
         body_y + 1,
         &indicator,
-        Style::fg(C_DIM),
+        Style::fg(C_MUTED),
     );
     draw_rule(canvas, px + 3, body_y + 2, panel.w - 6, Style::fg(C_RULE));
 
@@ -521,7 +517,7 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
         );
     }
 
-    let focus = view.hover.or(Some(view.cursor));
+    let focus = view.hover.unwrap_or(view.cursor);
     for (cell, rect) in slots.iter().enumerate() {
         let col = cell % GRID_COLS;
         let row = cell / GRID_COLS;
@@ -535,21 +531,24 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
             canvas.fill_rect(x, y, slot_w, 1, C_SLOT_TOP);
             continue;
         };
-        let hovered = focus == Some(item_index);
+        let focused = focus == item_index;
         let equipped = block == view.selected_block;
-        let bg = if hovered {
-            C_CREAM
+        let bg = if focused {
+            C_FOCUS
         } else if equipped {
             C_PANEL_HI
         } else {
             C_SLOT_BOTTOM
         };
         canvas.fill_rect(x, y, slot_w, slot_h, bg);
-        if equipped && !hovered {
-            canvas.fill_rect(x, y, 1, slot_h, C_CORAL);
-            canvas.fill_rect(x + slot_w - 1, y, 1, slot_h, C_CORAL);
-        } else if !hovered {
+        if !focused && !equipped {
             canvas.fill_rect(x, y, slot_w, 1, C_SLOT_TOP);
+        }
+        if focused {
+            canvas.set_cell(x, y, '▸', Style::fg_bold(C_AQUA));
+        }
+        if equipped {
+            canvas.set_cell(x + slot_w - 1, y, '●', Style::fg(C_CORAL));
         }
         let (icon_cols, icon_rows) = slot_icon_dims(block, slot_w, slot_h);
         let icon_x = x + (slot_w - icon_cols as i32) / 2;
@@ -565,12 +564,12 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
             view.octant,
         );
         let digit = (col + 1).to_string();
-        let digit_style = if hovered {
-            Style::fg_bold(C_INK).with_bg(bg)
-        } else if equipped {
-            Style::fg_bold(C_CREAM).with_bg(bg)
+        let digit_style = if focused || equipped {
+            Style::fg_bold(C_CREAM)
+        } else if scroll_row + row == focus / GRID_COLS {
+            Style::fg(C_GOLD)
         } else {
-            Style::fg_bold(C_GOLD).with_bg(bg)
+            Style::fg(C_MUTED)
         };
         canvas.put_text(x + 1, y, &digit, digit_style);
     }
@@ -583,24 +582,28 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
         Style::fg(C_RULE),
     );
     if items.is_empty() {
-        let message = format!("{tab_name}暂无方块");
-        let message_w = Canvas::text_width(&message) as i32;
+        let message = "本分类暂无方块";
+        let message_w = Canvas::text_width(message) as i32;
         let message_x = px + (panel.w - message_w) / 2;
         let message_y = metrics.grid_y0 + (metrics.slot_h * metrics.visible_rows as i32) / 2;
         canvas.fill_rect(message_x - 2, message_y, message_w + 4, 1, C_PANEL_ROW);
         canvas.put_text(
             message_x,
             message_y,
-            &message,
+            message,
             Style::fg(C_MUTED).with_bg(C_PANEL_ROW),
         );
         return;
     }
 
-    let target_index = focus
-        .filter(|&index| index < items.len())
-        .or_else(|| items.iter().position(|&block| block == view.selected_block))
-        .unwrap_or(0);
+    let target_index = if focus < items.len() {
+        focus
+    } else {
+        items
+            .iter()
+            .position(|&block| block == view.selected_block)
+            .unwrap_or(0)
+    };
     let target_block = items[target_index];
     let info = def(target_block);
     let large = metrics.detail_h >= DETAIL_H_LARGE;
@@ -629,57 +632,48 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
     let tx = preview_x + preview_w + 3;
     let right_x = px + panel.w - 6;
     let equipped = target_block == view.selected_block;
-    let status = if equipped {
-        "已装备"
+    let (status, status_style) = if equipped {
+        ("已装备", Style::fg_bold(C_CORAL))
     } else {
-        "点击选取"
+        ("Enter / 点击选取", Style::fg(C_AQUA))
     };
-    let status_style = if equipped {
-        Style::fg_bold(C_CORAL)
-    } else {
-        Style::fg_bold(C_AQUA)
-    };
-    let status_w = Canvas::text_width(status) as i32;
-    canvas.put_text(right_x - status_w, preview_y, status, status_style);
-    let zh_w = Canvas::text_width(info.name_zh) as i32;
-    canvas.put_text(tx, preview_y, info.name_zh, Style::fg_bold(C_CREAM));
-    let en_max = (right_x - status_w - 3 - tx - zh_w - 2).max(6);
+    let status_x = right_x - Canvas::text_width(status) as i32;
+    canvas.put_text(status_x, preview_y, status, status_style);
     draw_text_fitted(
         canvas,
-        tx + zh_w + 2,
+        tx,
         preview_y,
-        en_max,
+        status_x - tx - 2,
+        info.name_zh,
+        Style::fg_bold(C_CREAM),
+        true,
+    );
+    let index_label = format!("第 {} / {} 件", target_index + 1, items.len());
+    let index_x = right_x - Canvas::text_width(&index_label) as i32;
+    canvas.put_text(index_x, preview_y + 1, &index_label, Style::fg(C_MUTED));
+    draw_text_fitted(
+        canvas,
+        tx,
+        preview_y + 1,
+        index_x - tx - 2,
         info.name_en,
         Style::fg(C_MUTED),
         true,
     );
-    let index_label = format!("第 {:02} / {:02} 件", target_index + 1, items.len());
-    let index_w = Canvas::text_width(&index_label) as i32;
-    canvas.put_text(
-        right_x - index_w,
-        preview_y + 1,
-        &index_label,
-        Style::fg(C_DIM),
-    );
-    draw_spans(
+    let hint = if max_scroll > 0 {
+        "Tab 切类  ·  滚轮/PgUp/PgDn 翻行"
+    } else {
+        "Tab 切类  ·  方向键选格"
+    };
+    draw_text_fitted(
         canvas,
         tx,
-        preview_y + 1,
-        &[
-            ("分组 ", Style::fg(C_DIM)),
-            (tab_name, Style::fg_bold(C_GOLD)),
-        ],
+        preview_y + if large { 4 } else { 2 },
+        right_x - tx,
+        hint,
+        Style::fg(C_MUTED),
+        false,
     );
-    let count_label = format!("本分类 {} 种材料", items.len());
-    canvas.put_text(tx, preview_y + 2, &count_label, Style::fg(C_DIM));
-    if large {
-        let hint = if max_scroll > 0 {
-            "Tab / 点击切换标签 · 滚轮或 PgUp/PgDn 翻行"
-        } else {
-            "Tab / 点击切换标签 · 方向键选格 · 1–9 选取当前行"
-        };
-        canvas.put_text(tx, preview_y + 4, hint, Style::fg(C_DIM));
-    }
 }
 
 pub fn settings_panel_rect(cols: usize, rows: usize) -> Rect {
@@ -731,63 +725,45 @@ pub fn draw_settings(canvas: &mut Canvas, model: &SettingsViewModel) {
         Style::fg(C_RULE),
     );
 
-    let view_value = format!("‹ {:.0} 格 ›", model.view_distance.clamp(48.0, 160.0));
-    let quality_value = format!("‹ {} ›", model.quality);
-    let sound_value = if model.sound_on {
-        "‹ 开启 ›".to_string()
-    } else {
-        "‹ 关闭 ›".to_string()
-    };
+    let view_value = format!("{:.0} 格", model.view_distance.clamp(48.0, 160.0));
+    let sound_value = if model.sound_on { "开启" } else { "关闭" };
     let filled = ((model.volume.min(100) as usize) * 12 / 100).min(12);
     let volume_value = format!(
-        "‹ {}{} {:>3}% ›",
-        "█".repeat(filled),
-        "░".repeat(12 - filled),
+        "{}{} {:>3}%",
+        "━".repeat(filled),
+        "─".repeat(12 - filled),
         model.volume.min(100)
     );
-    let pack_value = format!("‹ {} ›", model.pack);
     let labels = ["视距", "渲染精度", "声音", "音量", "本地材质"];
     let values = [
         view_value.as_str(),
-        quality_value.as_str(),
-        sound_value.as_str(),
+        model.quality,
+        sound_value,
         volume_value.as_str(),
-        pack_value.as_str(),
+        model.pack,
     ];
-    let value_style = Style::fg_bold(C_GOLD);
-    let selected_value_style = Style::fg_bold(C_INK).with_bg(C_CREAM);
-    let label_style = Style::fg([213, 224, 229]);
-    let selected_label_style = Style::fg_bold(C_INK).with_bg(C_CREAM);
-    for index in 0..SETTINGS_ROWS {
-        let rect = rects[index];
+    for (index, rect) in rects.into_iter().enumerate() {
         let selected = index == model.selection;
-        if selected {
-            canvas.fill_rect(rect.x, rect.y, rect.w, 1, C_CREAM);
-            canvas.put_text(
-                rect.x + 2,
-                rect.y,
-                &format!("▸  {}", labels[index]),
-                selected_label_style,
-            );
+        let label_style = if selected {
+            draw_focus_row(canvas, rect.x, rect.y, rect.w);
+            Style::fg_bold(C_CREAM)
         } else {
-            canvas.put_text(rect.x + 5, rect.y, labels[index], label_style);
-        }
-        let value_style = if selected {
-            selected_value_style
-        } else {
-            value_style
+            Style::fg(C_MUTED)
         };
-        let value_w = Canvas::text_width(values[index]) as i32;
-        let value_x = rect.x + rect.w - 3 - value_w;
-        draw_text_fitted(
-            canvas,
-            value_x,
-            rect.y,
-            rect.w - 16,
-            values[index],
-            value_style,
-            false,
-        );
+        canvas.put_text(rect.x + 5, rect.y, labels[index], label_style);
+
+        // Fit before right-aligning, and keep both arrows outside the fitted value
+        // so even a long CJK material-pack name stays inside its own column.
+        let value_right = rect.x + rect.w - 3;
+        let (value, value_w, truncated) = fitted_prefix(values[index], rect.w - 22, true);
+        let value_x = value_right - value_w - 2;
+        let value_style = Style::fg_bold(C_GOLD);
+        canvas.put_text(value_x - 2, rect.y, "‹ ", value_style);
+        canvas.put_text(value_x, rect.y, value, value_style);
+        if truncated {
+            canvas.set_cell(value_right - 3, rect.y, '…', value_style);
+        }
+        canvas.put_text(value_right - 2, rect.y, " ›", value_style);
     }
 
     draw_rule(
@@ -857,38 +833,30 @@ pub fn draw_command(canvas: &mut Canvas, model: &CommandViewModel) {
     draw_panel_shell(canvas, px, py, panel.w, panel.h);
 
     draw_spans(canvas, px + 7, py, &[("指令", Style::fg_bold(C_CREAM))]);
+    let hint = "Tab 补全  ·  ↑↓ 历史";
+    let hint_x = px + panel.w - COMMAND_INNER_PAD - Canvas::text_width(hint) as i32;
+    canvas.put_text(hint_x, py, hint, Style::fg(C_MUTED));
 
     if shown == 0 {
         let empty_y = py + 1;
         canvas.fill_rect(inner_x, empty_y, inner_w, 1, C_PANEL_ROW);
         canvas.put_text(inner_x + 2, empty_y, "没有匹配的指令", Style::fg(C_DIM));
     } else {
-        let text_x = inner_x + 2;
-        let text_max_w = (inner_w - 4).max(0);
-        for i in 0..shown {
-            let rect = suggestion_rects[i];
+        let text_x = inner_x + 3;
+        let text_max_w = (inner_w - 5).max(0);
+        for (i, (rect, suggestion)) in suggestion_rects.iter().zip(model.suggestions).enumerate() {
             let y = rect.y;
-            let hovered = model.hover == Some(i);
-            let row_bg = if hovered {
-                C_CREAM
-            } else if i % 2 == 0 {
-                C_PANEL_ROW
+            let focused = model.hover == Some(i);
+            let usage_style = if focused {
+                draw_focus_row(canvas, rect.x, y, rect.w);
+                Style::fg_bold(C_CREAM)
             } else {
-                C_PANEL
-            };
-            canvas.fill_rect(rect.x, y, rect.w, rect.h, row_bg);
-
-            let suggestion = &model.suggestions[i];
-            let usage_style = if hovered {
-                Style::fg_bold(C_INK).with_bg(C_CREAM)
-            } else {
+                if i % 2 == 0 {
+                    canvas.fill_rect(rect.x, y, rect.w, rect.h, C_PANEL_ROW);
+                }
                 Style::fg_bold(C_GOLD)
             };
-            let summary_style = if hovered {
-                Style::fg(C_INK_SOFT).with_bg(C_CREAM)
-            } else {
-                Style::fg(C_MUTED)
-            };
+            let summary_style = Style::fg(C_MUTED);
 
             let usage_w = Canvas::text_width(suggestion.usage) as i32;
             if usage_w > text_max_w {

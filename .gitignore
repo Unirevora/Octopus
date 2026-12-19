@@ -1,7 +1,13 @@
+# Cargo builds, packages and local QA artifacts.
 /target/
+
+# Runtime data when no per-user data directory is available.
+/.octopus/
+
+# Pre-cleanup paths only: do not track restored archives.
 /dist/
 /legacy/
-/.octopus/
+
 *.ppm
 *.tmp
 __pycache__/

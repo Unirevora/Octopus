@@ -3,23 +3,23 @@
 <p align="center"><strong>在终端里实时渲染的类 Minecraft 体素沙盒</strong></p>
 
 <p align="center">
-  <code>Rust 2021</code> · <code>crossterm 0.29</code> · <code>24-bit Truecolor</code> · <code>无圆点 2×4 实心八分格</code> · <code>2048 × 128 × 2048</code> · <code>101 种方块</code> · <code>38 种程序化音效</code> · <code>DDA Ray Tracing</code>
+  <code>Rust 2021</code> · <code>crossterm 0.29</code> · <code>24-bit Truecolor</code> · <code>无圆点 2×4 实心八分格</code> · <code>2048 × 128 × 2048</code> · <code>255 种方块 ID</code> · <code>38 种程序化音效</code> · <code>DDA Ray Tracing</code>
 </p>
 
 <p align="center">
   <img src="docs/screenshot-play.png" alt="OCTOPUS 游玩画面：无圆点八分格与方块材质" width="88%">
 </p>
 
-OCTOPUS 是一个纯终端体素沙盒：默认使用无圆点的实心八分格（2×4 方形子像素）和 24-bit Truecolor 输出，在终端里运行 DDA 光线追踪、水面折射与反射、软阴影、时间累积抗锯齿、程序化地形与 38 种合成音效。世界为 `2048 × 128 × 2048`，包含 13 种群系、河网湖泊、洞穴矿脉与 101 种方块。
+OCTOPUS 是一个纯终端体素沙盒：默认使用无圆点的实心八分格（2×4 方形子像素）和 24-bit Truecolor 输出，在终端里运行 DDA 光线追踪、水面折射与反射、软阴影、时间累积抗锯齿、程序化地形与 38 种合成音效。世界为 `2048 × 128 × 2048`，包含 13 种群系、河网湖泊、洞穴矿脉与 255 种方块 ID（含空气等技术方块，其中 252 种可选）。
 
 完整版本记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 | 物品栏（按 E） | 指令面板（按 /） |
 | :---: | :---: |
 | <img src="docs/screenshot-inventory.png" alt="物品栏" width="100%"> | <img src="docs/screenshot-command.png" alt="指令面板" width="100%"> |
-| 原版 MC 四类标签页（建筑/彩色/自然/功能）；彩色标签含 16 种羊毛、16 种染色玻璃及陶瓦/玻璃共 34 种；9 列 × 5 行多行网格与清晰立体图标 | 支持中文输入法、全角符号、粘贴、历史记录、17 条指令与鼠标点选补全 |
+| MC 风格四类标签页（建筑/彩色/自然/功能）；含 16 色羊毛、染色玻璃、混凝土与陶瓦，9 列 × 5 行多行网格与立体图标 | 支持中文输入法、全角符号、粘贴、历史记录、17 条指令与鼠标点选补全 |
 
-其余截图：`docs/screenshot-title.png`、`screenshot-settings.png`、`screenshot-sunset.png`、`screenshot-night.png`、`screenshot-help.png`、`screenshot-pause.png`、`screenshot-confirm.png`、`screenshot-braille.png`、`screenshot-dawn.png`。截图由 `--render-ansi --cols 160 --rows 45` 与 `tools/ansi_to_png.py` 生成。
+其余截图：`docs/screenshot-title.png`、`screenshot-settings.png`、`screenshot-sunset.png`、`screenshot-night.png`、`screenshot-help.png`、`screenshot-pause.png`、`screenshot-confirm.png`、`screenshot-braille.png`、`screenshot-dawn.png`。单次验证截图的生成方法见 [构建说明](docs/BUILD.md#重现截图和性能记录)。
 
 ## 主要特性
 
@@ -36,21 +36,17 @@ OCTOPUS 是一个纯终端体素沙盒：默认使用无圆点的实心八分格
 
 ### Windows（单文件 exe，推荐）
 
-直接运行打包好的程序：
+在仓库根目录构建 Windows 快照包（需要 Python 3.10+；打包不需要 Pillow）：
 
-```text
-dist\OCTOPUS.exe
+```powershell
+python tools/artifacts.py package
 ```
+
+双击脚本打印目录下的 `OCTOPUS.exe`。也可用 `cargo build --release --locked`，直接运行常规构建 `target\release\octopus.exe`。
 
 `OCTOPUS.exe` 可复制到任意目录单独运行。无参数双击会检查并安装内嵌字体、更新 `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts`、维护 OCTOPUS 专用 Windows Terminal 配置（仅影响 OCTOPUS profile，不会改默认字体），再以 `wt.exe -w -1 --maximized new-tab --profile OCTOPUS` 启动。已有终端中带参数运行会直接在当前终端执行，不触发自动启动器。
 
-重新构建并打包：
-
-```powershell
-cargo build --release
-New-Item -ItemType Directory -Force -Path dist | Out-Null
-Copy-Item target\release\octopus.exe dist\OCTOPUS.exe -Force
-```
+开发构建、临时截图与快照包分开放置；完整命令见 [构建与打包说明](docs/BUILD.md)。
 
 ### 手动运行
 
@@ -115,8 +111,9 @@ Linux / macOS：`cargo run --release`（音效与指针锁定仅 Windows 启用�
 ## 存档、设置与终端配置
 
 - 默认存档目录：`%APPDATA%\octopus\saves\`；默认槽 `world.octo`，显式 `--seed S` 使用 `world-<S>.octo`。
-- 当前存档格式为 v4（2048×128×2048）；旧版 v1/v2/v3 与旧尺寸存档不再迁移并会被明确拒绝。
-- 保存使用同目录临时文件写入、`sync_all` 后原子替换目标；新建世界覆盖旧档或 `/seed` 切换前备份为 `.backup.octo`。自动保存每 60 秒在后台执行，失败不会打断游戏并会提示；退出保存失败时留在暂停菜单，可按 `F5` 重试或按 `F10` 放弃未保存进度退出。
+- 当前存档格式为 v4（2048×128×2048）；启动时不会扫描或删除旧档。选中的旧版或尺寸不兼容的存档无法载入时，程序会提示并生成新世界，首次写入前先备份原文件。
+- **回退到 1.1.2 前请备份存档。** 新版仍读旧版 v4 存档，但旧版不识别新增方块，且即使未放置新方块，若新版存档记录的是第 13 页或以后的快捷栏，1.1.2 也会拒绝读取。
+- 保存使用同目录临时文件写入、`sync_all` 后原子替换目标；新建世界覆盖旧档或 `/seed` 切换前备份为 `.backup.octo`。游玩时每 60 秒自动保存，即使没有编辑方块也会记录位置、时间和快捷栏。失败不会打断游戏并会提示；退出保存失败时留在暂停菜单，可按 `F5` 重试或按 `F10` 放弃未保存进度退出。
 - 设置保存在 `%APPDATA%\octopus\settings.json`（视距 48–160、渲染精度低/中/高、声音、音量、材质包），面板与 `/settings` 修改后原子保存，损坏或缺失字段回退默认值。
 - 字体与 Windows Terminal 配置由 exe 内置启动器维护；首次修改前保存 `settings.json.octopus-backup`，每次改动另存带时间戳的版本化备份。`--restore-terminal` 可恢复最近备份并删除 OCTOPUS 片段。
 - `OCTOPUS_LIVE_STATS=<文件>` 可在退出时写出实时统计（帧率、终端编码/写入、存档耗时与模态缓存命中）；完整说明见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
@@ -125,10 +122,10 @@ Linux / macOS：`cargo run --release`（音效与指针锁定仅 Windows 启用�
 
 ```powershell
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --release
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked
 ```
 
-- 测试覆盖世界生成确定性、多种子地形/河网/群系、存档 v4 往返与损坏拒绝、后台增量保存服务（全量/增量/错误基准/失败写盘保留基准）、渲染 DDA/AO/网格/并行残差逐位一致、材质包映射与回退、17 条指令、12 页材料栏、设置面板、JSONC 终端配置合并/备份/恢复、中文输入法与界面布局。
-- GitHub Actions 在 Windows 执行格式、Clippy（`-D warnings`）与 release 全量测试，在 Linux 执行格式/编译/Clippy 检查。
+- 测试覆盖世界生成确定性、多种子地形/河网/群系、存档 v4 往返与损坏拒绝、后台增量保存服务（全量/增量/错误基准/失败写盘保留基准）、渲染 DDA/AO/网格/并行残差逐位一致、材质包映射与回退、17 条指令、30 页材料栏、设置面板、JSONC 终端配置合并/备份/恢复、中文输入法与界面布局。
+- GitHub Actions 在 Windows 执行格式、Clippy（`-D warnings`）、Release 全量测试及 ZIP 打包检查，在 Linux 执行编译/Clippy 检查。
 - 渲染与终端细节见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)，模块结构与线程/存档设计见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。

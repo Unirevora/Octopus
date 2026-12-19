@@ -546,3 +546,15 @@ fn fixed_seed_block_hash_stays_stable() {
     let hash = fnv1a32(&world.blocks);
     assert_eq!(hash, 0x9547_462a);
 }
+
+#[test]
+fn noisy_blocks_use_raw_encoding_and_runs_roundtrip() {
+    for (blocks, expected) in [(vec![1, 2, 1, 2, 1, 2], 0), (vec![1; 65537], 1)] {
+        let (encoding, payload) = encode_save_blocks(&blocks);
+        assert_eq!(encoding, expected);
+        assert_eq!(
+            decode_save_blocks(encoding, &payload, blocks.len()).unwrap(),
+            blocks
+        );
+    }
+}

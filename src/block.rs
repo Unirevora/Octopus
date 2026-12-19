@@ -1,3 +1,6 @@
+mod expansion;
+pub(crate) use expansion::*;
+
 pub const AIR: u8 = 0;
 pub const GRASS: u8 = 1;
 pub const DIRT: u8 = 2;
@@ -99,7 +102,13 @@ pub const BROWN_STAINED_GLASS: u8 = 97;
 pub const GREEN_STAINED_GLASS: u8 = 98;
 pub const RED_STAINED_GLASS: u8 = 99;
 pub const BLACK_STAINED_GLASS: u8 = 100;
-pub const BLOCK_COUNT: u8 = 101;
+pub const BLOCK_COUNT: u8 = {
+    let count = EXPANSION_START as usize + MATERIALS.len();
+    // This is an exclusive bound, not an assignable ID. EMPTY_SLOT must remain invalid.
+    assert!(count <= EMPTY_SLOT as usize);
+    count as u8
+};
+pub const LAST_BLOCK_ID: u8 = BLOCK_COUNT - 1;
 pub const EMPTY_SLOT: u8 = u8::MAX;
 
 #[inline]
@@ -192,7 +201,7 @@ macro_rules! solid {
     };
 }
 
-pub static DEFS: [BlockDef; BLOCK_COUNT as usize] = [
+const ORIGINAL_DEFS: [BlockDef; EXPANSION_START as usize] = [
     make_def(AIR, "空气", "AIR", false, false, 0.0),
     solid!(GRASS, "草方块", "GRASS"),
     solid!(DIRT, "泥土", "DIRT"),
@@ -415,7 +424,24 @@ pub static DEFS: [BlockDef; BLOCK_COUNT as usize] = [
     ),
 ];
 
-pub const PALETTE_PAGES: usize = 12;
+pub static DEFS: [BlockDef; BLOCK_COUNT as usize] = {
+    let mut defs = [ORIGINAL_DEFS[0]; BLOCK_COUNT as usize];
+    let mut i = 0;
+    while i < ORIGINAL_DEFS.len() {
+        defs[i] = ORIGINAL_DEFS[i];
+        i += 1;
+    }
+    let mut m = 0;
+    while m < MATERIALS.len() {
+        let def = MATERIALS[m].definition;
+        assert!(def.id as usize == i + m);
+        defs[i + m] = def;
+        m += 1;
+    }
+    defs
+};
+
+pub const PALETTE_PAGES: usize = 30;
 
 pub const HOTBARS: [[u8; 9]; PALETTE_PAGES] = [
     [
@@ -542,6 +568,204 @@ pub const HOTBARS: [[u8; 9]; PALETTE_PAGES] = [
         EMPTY_SLOT,
         EMPTY_SLOT,
     ],
+    [
+        GRANITE,
+        POLISHED_GRANITE,
+        DIORITE,
+        POLISHED_DIORITE,
+        ANDESITE,
+        POLISHED_ANDESITE,
+        CALCITE,
+        TUFF,
+        SMOOTH_BASALT,
+    ],
+    [
+        DEEPSLATE,
+        COBBLED_DEEPSLATE,
+        POLISHED_DEEPSLATE,
+        DEEPSLATE_BRICKS,
+        DEEPSLATE_TILES,
+        CHISELED_DEEPSLATE,
+        BASALT,
+        POLISHED_BASALT,
+        BLACKSTONE,
+    ],
+    [
+        PRISMARINE,
+        PRISMARINE_BRICKS,
+        DARK_PRISMARINE,
+        QUARTZ_BLOCK,
+        QUARTZ_BRICKS,
+        QUARTZ_PILLAR,
+        SMOOTH_QUARTZ,
+        END_STONE,
+        END_STONE_BRICKS,
+    ],
+    [
+        COPPER_BLOCK,
+        EXPOSED_COPPER,
+        WEATHERED_COPPER,
+        OXIDIZED_COPPER,
+        CUT_COPPER,
+        EXPOSED_CUT_COPPER,
+        WEATHERED_CUT_COPPER,
+        OXIDIZED_CUT_COPPER,
+        AMETHYST_BLOCK,
+    ],
+    [
+        JUNGLE_PLANKS,
+        ACACIA_PLANKS,
+        DARK_OAK_PLANKS,
+        CHERRY_PLANKS,
+        MANGROVE_PLANKS,
+        BAMBOO_PLANKS,
+        BAMBOO_MOSAIC,
+        CHERRY_LOG,
+        MANGROVE_LOG,
+    ],
+    [
+        MUD,
+        PACKED_MUD,
+        MUD_BRICKS,
+        NETHERRACK,
+        NETHER_BRICKS,
+        RED_NETHER_BRICKS,
+        CRYING_OBSIDIAN,
+        SHROOMLIGHT,
+        OCHRE_FROGLIGHT,
+    ],
+    [
+        WHITE_CONCRETE,
+        ORANGE_CONCRETE,
+        MAGENTA_CONCRETE,
+        LIGHT_BLUE_CONCRETE,
+        YELLOW_CONCRETE,
+        LIME_CONCRETE,
+        PINK_CONCRETE,
+        GRAY_CONCRETE,
+        LIGHT_GRAY_CONCRETE,
+    ],
+    [
+        CYAN_CONCRETE,
+        PURPLE_CONCRETE,
+        BLUE_CONCRETE,
+        BROWN_CONCRETE,
+        GREEN_CONCRETE,
+        RED_CONCRETE,
+        BLACK_CONCRETE,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+    ],
+    [
+        WHITE_TERRACOTTA,
+        ORANGE_TERRACOTTA,
+        MAGENTA_TERRACOTTA,
+        LIGHT_BLUE_TERRACOTTA,
+        YELLOW_TERRACOTTA,
+        LIME_TERRACOTTA,
+        PINK_TERRACOTTA,
+        GRAY_TERRACOTTA,
+        LIGHT_GRAY_TERRACOTTA,
+    ],
+    [
+        CYAN_TERRACOTTA,
+        PURPLE_TERRACOTTA,
+        BLUE_TERRACOTTA,
+        BROWN_TERRACOTTA,
+        GREEN_TERRACOTTA,
+        RED_TERRACOTTA,
+        BLACK_TERRACOTTA,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+    ],
+    [
+        POLISHED_TUFF,
+        TUFF_BRICKS,
+        CHISELED_TUFF,
+        CHISELED_TUFF_BRICKS,
+        SMOOTH_SANDSTONE,
+        CUT_SANDSTONE,
+        CHISELED_SANDSTONE,
+        SMOOTH_RED_SANDSTONE,
+        CUT_RED_SANDSTONE,
+    ],
+    [
+        CHISELED_RED_SANDSTONE,
+        CHISELED_QUARTZ_BLOCK,
+        PURPUR_BLOCK,
+        PURPUR_PILLAR,
+        POLISHED_BLACKSTONE,
+        POLISHED_BLACKSTONE_BRICKS,
+        CRACKED_POLISHED_BLACKSTONE_BRICKS,
+        CHISELED_POLISHED_BLACKSTONE,
+        GILDED_BLACKSTONE,
+    ],
+    [
+        STRIPPED_OAK_LOG,
+        STRIPPED_SPRUCE_LOG,
+        STRIPPED_BIRCH_LOG,
+        STRIPPED_JUNGLE_LOG,
+        STRIPPED_ACACIA_LOG,
+        STRIPPED_DARK_OAK_LOG,
+        STRIPPED_CHERRY_LOG,
+        STRIPPED_MANGROVE_LOG,
+        BAMBOO_BLOCK,
+    ],
+    [
+        CRIMSON_PLANKS,
+        WARPED_PLANKS,
+        CRIMSON_STEM,
+        WARPED_STEM,
+        STRIPPED_CRIMSON_STEM,
+        STRIPPED_WARPED_STEM,
+        CRACKED_NETHER_BRICKS,
+        CHISELED_NETHER_BRICKS,
+        MAGMA_BLOCK,
+    ],
+    [
+        CHISELED_COPPER,
+        EXPOSED_CHISELED_COPPER,
+        WEATHERED_CHISELED_COPPER,
+        OXIDIZED_CHISELED_COPPER,
+        SMOOTH_STONE,
+        RAW_COPPER_BLOCK,
+        RAW_IRON_BLOCK,
+        RAW_GOLD_BLOCK,
+        RESIN_BLOCK,
+    ],
+    [
+        RESIN_BRICKS,
+        CHISELED_RESIN_BRICKS,
+        CHISELED_BOOKSHELF,
+        HAY_BLOCK,
+        DRIED_KELP_BLOCK,
+        VERDANT_FROGLIGHT,
+        PEARLESCENT_FROGLIGHT,
+        EMPTY_SLOT,
+        EMPTY_SLOT,
+    ],
+    [
+        WHITE_GLAZED_TERRACOTTA,
+        ORANGE_GLAZED_TERRACOTTA,
+        MAGENTA_GLAZED_TERRACOTTA,
+        LIGHT_BLUE_GLAZED_TERRACOTTA,
+        YELLOW_GLAZED_TERRACOTTA,
+        LIME_GLAZED_TERRACOTTA,
+        PINK_GLAZED_TERRACOTTA,
+        GRAY_GLAZED_TERRACOTTA,
+        EMPTY_SLOT,
+    ],
+    [
+        LIGHT_GRAY_GLAZED_TERRACOTTA,
+        CYAN_GLAZED_TERRACOTTA,
+        PURPLE_GLAZED_TERRACOTTA,
+        BLUE_GLAZED_TERRACOTTA,
+        BROWN_GLAZED_TERRACOTTA,
+        GREEN_GLAZED_TERRACOTTA,
+        RED_GLAZED_TERRACOTTA,
+        BLACK_GLAZED_TERRACOTTA,
+        EMPTY_SLOT,
+    ],
 ];
 
 pub const PAGE_NAMES: [&str; PALETTE_PAGES] = [
@@ -557,6 +781,24 @@ pub const PAGE_NAMES: [&str; PALETTE_PAGES] = [
     "羊毛",
     "染色玻璃",
     "染色玻璃",
+    "山石",
+    "深岩",
+    "海晶与石英",
+    "铜艺与晶簇",
+    "木作",
+    "泥砖与异界",
+    "混凝土",
+    "混凝土",
+    "陶瓦",
+    "陶瓦",
+    "凝灰与砂岩",
+    "雕刻砌石",
+    "去皮木与竹",
+    "下界木石",
+    "铜艺与矿料",
+    "树脂与灯材",
+    "带釉陶瓦",
+    "带釉陶瓦",
 ];
 
 /// Creative-inventory categories matching vanilla Minecraft's block tabs.
@@ -596,6 +838,86 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         DIAMOND_BLOCK,
         EMERALD_BLOCK,
         LAPIS_BLOCK,
+        POLISHED_GRANITE,
+        POLISHED_DIORITE,
+        POLISHED_ANDESITE,
+        COBBLED_DEEPSLATE,
+        POLISHED_DEEPSLATE,
+        DEEPSLATE_BRICKS,
+        DEEPSLATE_TILES,
+        CHISELED_DEEPSLATE,
+        POLISHED_BASALT,
+        PRISMARINE,
+        PRISMARINE_BRICKS,
+        DARK_PRISMARINE,
+        QUARTZ_BLOCK,
+        QUARTZ_BRICKS,
+        QUARTZ_PILLAR,
+        SMOOTH_QUARTZ,
+        END_STONE_BRICKS,
+        COPPER_BLOCK,
+        EXPOSED_COPPER,
+        WEATHERED_COPPER,
+        OXIDIZED_COPPER,
+        CUT_COPPER,
+        EXPOSED_CUT_COPPER,
+        WEATHERED_CUT_COPPER,
+        OXIDIZED_CUT_COPPER,
+        JUNGLE_PLANKS,
+        ACACIA_PLANKS,
+        DARK_OAK_PLANKS,
+        CHERRY_PLANKS,
+        MANGROVE_PLANKS,
+        BAMBOO_PLANKS,
+        BAMBOO_MOSAIC,
+        PACKED_MUD,
+        MUD_BRICKS,
+        NETHER_BRICKS,
+        RED_NETHER_BRICKS,
+        POLISHED_TUFF,
+        TUFF_BRICKS,
+        CHISELED_TUFF,
+        CHISELED_TUFF_BRICKS,
+        SMOOTH_SANDSTONE,
+        CUT_SANDSTONE,
+        CHISELED_SANDSTONE,
+        SMOOTH_RED_SANDSTONE,
+        CUT_RED_SANDSTONE,
+        CHISELED_RED_SANDSTONE,
+        CHISELED_QUARTZ_BLOCK,
+        PURPUR_BLOCK,
+        PURPUR_PILLAR,
+        POLISHED_BLACKSTONE,
+        POLISHED_BLACKSTONE_BRICKS,
+        CRACKED_POLISHED_BLACKSTONE_BRICKS,
+        CHISELED_POLISHED_BLACKSTONE,
+        STRIPPED_OAK_LOG,
+        STRIPPED_SPRUCE_LOG,
+        STRIPPED_BIRCH_LOG,
+        STRIPPED_JUNGLE_LOG,
+        STRIPPED_ACACIA_LOG,
+        STRIPPED_DARK_OAK_LOG,
+        STRIPPED_CHERRY_LOG,
+        STRIPPED_MANGROVE_LOG,
+        BAMBOO_BLOCK,
+        CRIMSON_PLANKS,
+        WARPED_PLANKS,
+        CRIMSON_STEM,
+        WARPED_STEM,
+        STRIPPED_CRIMSON_STEM,
+        STRIPPED_WARPED_STEM,
+        CRACKED_NETHER_BRICKS,
+        CHISELED_NETHER_BRICKS,
+        CHISELED_COPPER,
+        EXPOSED_CHISELED_COPPER,
+        WEATHERED_CHISELED_COPPER,
+        OXIDIZED_CHISELED_COPPER,
+        SMOOTH_STONE,
+        RESIN_BLOCK,
+        RESIN_BRICKS,
+        CHISELED_RESIN_BRICKS,
+        HAY_BLOCK,
+        DRIED_KELP_BLOCK,
     ],
     &[
         WHITE_WOOL,
@@ -632,6 +954,54 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         BLACK_STAINED_GLASS,
         TERRACOTTA,
         GLASS,
+        WHITE_CONCRETE,
+        ORANGE_CONCRETE,
+        MAGENTA_CONCRETE,
+        LIGHT_BLUE_CONCRETE,
+        YELLOW_CONCRETE,
+        LIME_CONCRETE,
+        PINK_CONCRETE,
+        GRAY_CONCRETE,
+        LIGHT_GRAY_CONCRETE,
+        CYAN_CONCRETE,
+        PURPLE_CONCRETE,
+        BLUE_CONCRETE,
+        BROWN_CONCRETE,
+        GREEN_CONCRETE,
+        RED_CONCRETE,
+        BLACK_CONCRETE,
+        WHITE_TERRACOTTA,
+        ORANGE_TERRACOTTA,
+        MAGENTA_TERRACOTTA,
+        LIGHT_BLUE_TERRACOTTA,
+        YELLOW_TERRACOTTA,
+        LIME_TERRACOTTA,
+        PINK_TERRACOTTA,
+        GRAY_TERRACOTTA,
+        LIGHT_GRAY_TERRACOTTA,
+        CYAN_TERRACOTTA,
+        PURPLE_TERRACOTTA,
+        BLUE_TERRACOTTA,
+        BROWN_TERRACOTTA,
+        GREEN_TERRACOTTA,
+        RED_TERRACOTTA,
+        BLACK_TERRACOTTA,
+        WHITE_GLAZED_TERRACOTTA,
+        ORANGE_GLAZED_TERRACOTTA,
+        MAGENTA_GLAZED_TERRACOTTA,
+        LIGHT_BLUE_GLAZED_TERRACOTTA,
+        YELLOW_GLAZED_TERRACOTTA,
+        LIME_GLAZED_TERRACOTTA,
+        PINK_GLAZED_TERRACOTTA,
+        GRAY_GLAZED_TERRACOTTA,
+        LIGHT_GRAY_GLAZED_TERRACOTTA,
+        CYAN_GLAZED_TERRACOTTA,
+        PURPLE_GLAZED_TERRACOTTA,
+        BLUE_GLAZED_TERRACOTTA,
+        BROWN_GLAZED_TERRACOTTA,
+        GREEN_GLAZED_TERRACOTTA,
+        RED_GLAZED_TERRACOTTA,
+        BLACK_GLAZED_TERRACOTTA,
     ],
     &[
         GRASS,
@@ -678,8 +1048,40 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         PUMPKIN,
         SANDSTONE,
         RED_SANDSTONE,
+        GRANITE,
+        DIORITE,
+        ANDESITE,
+        CALCITE,
+        TUFF,
+        SMOOTH_BASALT,
+        DEEPSLATE,
+        BASALT,
+        BLACKSTONE,
+        END_STONE,
+        AMETHYST_BLOCK,
+        CHERRY_LOG,
+        MANGROVE_LOG,
+        MUD,
+        NETHERRACK,
+        CRYING_OBSIDIAN,
+        GILDED_BLACKSTONE,
+        MAGMA_BLOCK,
+        RAW_COPPER_BLOCK,
+        RAW_IRON_BLOCK,
+        RAW_GOLD_BLOCK,
     ],
-    &[CRAFTING_TABLE, FURNACE, BOOKSHELF, SEA_LANTERN, GLOWSTONE],
+    &[
+        CRAFTING_TABLE,
+        FURNACE,
+        BOOKSHELF,
+        SEA_LANTERN,
+        GLOWSTONE,
+        SHROOMLIGHT,
+        OCHRE_FROGLIGHT,
+        CHISELED_BOOKSHELF,
+        VERDANT_FROGLIGHT,
+        PEARLESCENT_FROGLIGHT,
+    ],
 ];
 
 #[inline]
@@ -720,7 +1122,7 @@ pub fn emissive(id: u8) -> f32 {
 
 #[inline]
 pub fn is_targetable(id: u8) -> bool {
-    id != AIR && id != WATER
+    is_valid_id(id) && id != AIR && id != WATER
 }
 
 #[inline]
@@ -785,7 +1187,7 @@ mod tests {
         }
         assert_eq!(slots, seen.len());
         assert_eq!(seen.len(), BLOCK_COUNT as usize - 3);
-        assert_eq!(PALETTE_PAGES, 12);
+        assert_eq!(PALETTE_PAGES, 30);
         for block in [
             JUNGLE_LOG,
             JUNGLE_LEAVES,
@@ -815,17 +1217,16 @@ mod tests {
         assert_eq!(palette_block(6, 0), Some(JUNGLE_LOG));
 
         assert_eq!(INVENTORY_TAB_COUNT, 4);
-        assert_eq!(INVENTORY_TABS[0].len(), 28);
-        assert_eq!(INVENTORY_TABS[1].len(), 34);
-        assert_eq!(INVENTORY_TABS[2].len(), 44);
-        assert_eq!(INVENTORY_TABS[3].len(), 5);
+        assert_eq!(INVENTORY_TABS[0].len(), 108);
+        assert_eq!(INVENTORY_TABS[1].len(), 82);
+        assert_eq!(INVENTORY_TABS[2].len(), 65);
+        assert_eq!(INVENTORY_TABS[3].len(), 10);
         assert_eq!(
             INVENTORY_TAB_NAMES,
             ["建筑方块", "彩色方块", "自然方块", "功能方块"]
         );
         let mut tab_seen = std::collections::HashSet::new();
         for items in INVENTORY_TABS {
-            assert!(items.len() <= 45);
             let mut unique = std::collections::HashSet::new();
             for &id in items {
                 assert!(is_valid_id(id) && id != AIR && id != WATER);

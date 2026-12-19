@@ -141,6 +141,17 @@ fn execute_job(base: &mut Option<SavedBase>, job: &SaveJob) -> io::Result<()> {
             if current.revision != *base_revision {
                 return Err(invalid_input("增量存档基准版本不匹配"));
             }
+            if overrides.is_empty() && job.revision == *base_revision {
+                // Only player/time metadata changed. Reuse the compressed world.
+                let data = world::build_save_file(
+                    job.seed,
+                    BLOCK_COUNT,
+                    current.encoding,
+                    &current.payload,
+                    &job.meta,
+                );
+                return world::write_save_file_atomic(&job.path, &data);
+            }
             let mut blocks =
                 world::decode_save_blocks(current.encoding, &current.payload, BLOCK_COUNT)?;
             for &(cell, id) in overrides {

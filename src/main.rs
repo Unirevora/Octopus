@@ -32,8 +32,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyModifiers,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
 };
 use crossterm::execute;
 use crossterm::style::ResetColor;
@@ -47,10 +47,7 @@ use render::{export_ppm, GlyphMode};
 use screens::ToastTone;
 use settings::Settings;
 use ui::{Canvas, FrameEncoder, FrameKind};
-use world::{
-    load_world, seed_from_text, SaveMeta, World, DEFAULT_SEED, SAVE_VERSION, WORLD_X, WORLD_Y,
-    WORLD_Z,
-};
+use world::{load_world, seed_from_text, SaveMeta, World, DEFAULT_SEED};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_FPS: u32 = 60;
@@ -377,37 +374,6 @@ fn default_data_dir() -> PathBuf {
 
 fn default_saves_dir() -> PathBuf {
     default_data_dir().join("saves")
-}
-
-fn is_legacy_save(path: &Path) -> bool {
-    if path.extension().and_then(|ext| ext.to_str()) != Some("octo") || !path.is_file() {
-        return false;
-    }
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    if bytes.len() < 26 || &bytes[..4] != b"OCTO" {
-        return false;
-    }
-    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-    let sx = u32::from_le_bytes(bytes[14..18].try_into().unwrap()) as usize;
-    let sy = u32::from_le_bytes(bytes[18..22].try_into().unwrap()) as usize;
-    let sz = u32::from_le_bytes(bytes[22..26].try_into().unwrap()) as usize;
-    version < SAVE_VERSION || (sx, sy, sz) != (WORLD_X, WORLD_Y, WORLD_Z)
-}
-
-fn purge_legacy_saves(directory: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return 0;
-    };
-    let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if is_legacy_save(&path) && fs::remove_file(&path).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
 }
 
 fn default_texturepacks_dir() -> PathBuf {
@@ -1542,28 +1508,25 @@ impl TerminalGuard {
         enable_raw_mode()?;
         #[cfg(target_os = "windows")]
         let original_cp = enable_utf8_console_output();
+        let guard = Self {
+            active: true,
+            #[cfg(target_os = "windows")]
+            original_cp,
+        };
         let mut stdout = io::stdout();
-        if let Err(err) = execute!(
+        execute!(
             stdout,
             EnterAlternateScreen,
             EnableMouseCapture,
+            EnableFocusChange,
             EnableBracketedPaste,
             Hide,
             Clear(ClearType::All),
             ResetColor
-        ) {
-            let _ = disable_raw_mode();
-            #[cfg(target_os = "windows")]
-            restore_console_output_cp(original_cp);
-            return Err(err);
-        }
+        )?;
         let _ = write!(stdout, "\x1b]0;OCTOPUS · 深野\x07");
         let _ = stdout.flush();
-        Ok(Self {
-            active: true,
-            #[cfg(target_os = "windows")]
-            original_cp,
-        })
+        Ok(guard)
     }
 
     fn restore(&mut self) {
@@ -1575,6 +1538,7 @@ impl TerminalGuard {
         let _ = execute!(
             stdout,
             DisableBracketedPaste,
+            DisableFocusChange,
             DisableMouseCapture,
             ResetColor,
             Show,
@@ -1642,6 +1606,8 @@ fn run_live(
             "需要交互式终端。请在 Windows Terminal 等终端中直接运行；截图可使用 --render-ansi。",
         ));
     }
+    // Bind before world generation, during which the user may switch windows.
+    ime::terminal_focused();
     let mut startup = prepare_live_startup(cli);
     let glyphs = resolve_glyphs(cli, false);
     let missing_octant_font =
@@ -1746,13 +1712,14 @@ fn run_live(
                         }
                         AppSignal::Continue => {}
                     },
+                    Event::FocusLost => app.set_terminal_focus(false),
+                    Event::FocusGained => app.set_terminal_focus(true),
                     Event::Paste(text) => app.handle_paste(&text),
                     Event::Resize(new_cols, new_rows) => {
                         cols = new_cols;
                         rows = new_rows;
                         clear_before_frame = true;
                     }
-                    _ => {}
                 }
                 if !event::poll(Duration::ZERO)? {
                     break;
@@ -1910,10 +1877,6 @@ fn run() -> io::Result<()> {
     }
     if args.is_empty() && !cli.no_terminal_setup && launcher::launch_in_terminal() {
         return Ok(());
-    }
-    let removed_legacy = purge_legacy_saves(&default_saves_dir());
-    if removed_legacy > 0 {
-        eprintln!("已清理 {removed_legacy} 个不兼容的旧版存档");
     }
     let settings = Settings::load().normalized();
     let pack_info = match configure_texture_pack(&cli, &settings) {

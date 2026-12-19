@@ -217,23 +217,10 @@ impl Settings {
         );
         let text = serde_json::to_string_pretty(&Value::Object(value))
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("settings.json");
-        let temporary = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-        let write_result = (|| -> io::Result<()> {
-            let mut file = fs::File::create(&temporary)?;
+        crate::world::replace_file(path, |file| {
             file.write_all(text.as_bytes())?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temporary, path)
-        })();
-        if write_result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        write_result
+            file.write_all(b"\n")
+        })
     }
 }
 
@@ -360,7 +347,10 @@ mod tests {
             volume: 35,
             texture_pack: "mc-vanilla-1.20.1".to_string(),
         };
+        let existing = dir.join(format!(".settings.json.{}.tmp", std::process::id()));
+        fs::write(&existing, b"keep").unwrap();
         settings.save_to(&path).unwrap();
+        assert_eq!(fs::read(existing).unwrap(), b"keep");
         assert_eq!(Settings::load_from(&path).unwrap(), settings);
         fs::write(
             &path,

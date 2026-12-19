@@ -16,7 +16,7 @@
 | `src/settings.rs` | 设置模型、默认值归一化、原子读写 `%APPDATA%\octopus\settings.json` |
 | `src/texture/` / `src/texture_pack.rs` | `texture/mod.rs`（公开 API/采样/图标/材质包覆盖）、`base.rs` / `variants.rs` / `plants.rs` / `decor.rs`（程序化 16×16 纹理图案）、`tests.rs`；`texture_pack.rs` 负责本地 PNG 材质包加载/映射/染色/回退 |
 | `src/audio.rs` | 38 种程序化音效合成与 Windows `waveOut` 混音线程（非 Windows 静默） |
-| `src/player.rs` / `src/block.rs` / `src/math.rs` | 玩家物理与碰撞、方块定义（101 种方块）与材料栏（12 页、98 种材料，物品栏分四类标签）、向量/噪声/哈希/随机数 |
+| `src/player.rs` / `src/block.rs` / `src/math.rs` | 玩家物理与碰撞、方块定义（255 个 ID；扩展材料表见 `src/block/expansion.rs`）与材料栏（30 页、252 种可选材料，物品栏分四类标签）、向量/噪声/哈希/随机数 |
 | `src/parallel.rs` | 常驻 `WorkerPool`：原子代际发布任务、自旋/泊车混合、主线程参与与 panic 传播 |
 | `src/pointer.rs` / `src/ime.rs` | Windows 指针锁定输入层、中英文键盘布局与输入法模式切换（切出窗口/退出自动恢复） |
 | `src/launcher.rs` | 内嵌字体安装、Windows Terminal 配置 JSONC 最小化修改、原子写入、版本化备份与恢复 |
@@ -42,10 +42,10 @@
 
 - 每个保存任务携带 `SaveJob { path, seed, revision, meta, data }`。`data` 为 `Full(Vec<u8>)`（完整 512 MiB 方块快照）或 `Delta { base_revision, overrides: Vec<(u32, u8)> }`（自上次成功保存以来的编辑列表）。
 - `App` 记录上次成功落盘的 `saved_revision`；若 `world.edits_since(saved_revision)` 可用则提交 Delta，否则（首次保存、切换世界后、编辑日志超过 65,536 条被清空时）提交 Full。
-- 工作线程持有上次成功保存的 `(revision, encoding, payload)`（压缩后约 27 MiB）。收到 Delta 时校验 `base_revision` 匹配，解码基准、应用覆盖项、重新 RLE 编码、组装完整 v4 文件字节并原子写盘。
+- 工作线程持有上次成功保存的 `(revision, encoding, payload)`（压缩后约 27 MiB）。收到 Delta 后先校验 `base_revision`。若编辑列表为空且版本未变，直接复用编码载荷，否则解码并应用编辑后重新编码。两种路径都会写入新的玩家状态、时间与校验和，原子替换完整 v4 文件。
 - 只有写盘成功后才更新线程内基准 `(revision, encoding, payload)`；任何失败（基准不匹配、写盘失败、panic 捕获）都不会推进基准或破坏旧文件，主线程也不会推进 `saved_revision`。
-- 同一时刻只允许一个保存任务在途；期间的新请求按 Auto/Explicit 合并为一次后续保存。自动保存失败提示但保留 dirty；显式保存失败给出状态并允许 F5 重试。
-- `save_current`（返回标题、`/seed` 切换、新建世界、退出、测试）走“排空队列 → 提交最新快照 → 等待结果”的同步语义，保留原有失败阻止退出/切换的行为；等待发生在 worker 编码/写盘时，主线程不做重活。
+- 同一时刻只允许一个保存任务在途；期间的新请求按 Auto/Explicit 合并为一次后续保存。游玩时每 60 秒触发一次自动保存。写盘失败会提示并保留上次成功的基准，排队的手动保存也会显示失败。线程断开后，下次保存将重建线程并提交完整快照。
+- `save_current`（返回标题、`/seed` 切换、新建世界、退出、测试）等待在途任务结束，将队列中的请求合并到最新快照并等待写盘结果，保留原有失败阻止退出/切换的行为；等待发生在 worker 编码/写盘时，主线程不做重活。
 - `SaveService` 的 `Drop` 关闭任务通道并 `join`，退出时未完成的任务会先落盘完成。
 
 ## 模态场景缓存
@@ -69,4 +69,4 @@
 - `cargo clippy --all-targets -- -D warnings`：静态检查门禁，清理冗余条件、冗余转换、参数过多等历史警告。
 - `cargo test --release`：188 项通过、2 项系统设备测试按设计忽略，覆盖世界生成、存档往返/损坏拒绝、后台增量保存、渲染逐位一致、指令、UI、JSONC 终端配置、材质包等；固定种子地形哈希与全纹理像素哈希用于防止重构回归。
 - `.github/workflows/ci.yml`：Windows 运行格式、Clippy 与 release 测试；Linux 运行格式、编译与 Clippy 检查。
-- `dist/` 与 `legacy/` 保留在本地（已加入 `.gitignore`）；旧版可执行文件与源码快照见 `CHANGELOG.md`。
+- Cargo 构建、临时 QA 产物和分发包分区存放于 `target/`。目录约定及复测、打包方法见 [构建与打包](BUILD.md)。

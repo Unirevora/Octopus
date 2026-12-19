@@ -342,6 +342,10 @@ mod platform {
         BLUR_RESTORE_DONE.store(true, Ordering::Relaxed);
     }
 
+    pub fn terminal_handle() -> isize {
+        TERMINAL_WINDOW.load(Ordering::Relaxed)
+    }
+
     pub fn terminal_focused() -> bool {
         if cfg!(test) {
             return true;
@@ -388,3 +392,6 @@ pub fn restore_on_blur() {
 pub fn terminal_focused() -> bool {
     platform::terminal_focused()
 }
+
+#[cfg(target_os = "windows")]
+pub use platform::terminal_handle;

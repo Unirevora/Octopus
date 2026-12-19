@@ -1,0 +1,66 @@
+import io
+from argparse import Namespace
+import struct
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import artifacts
+
+
+class ArtifactTests(unittest.TestCase):
+    def test_package_is_separate_repeatable_and_license_is_included(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            font_dir = root / "fonts"
+            font_dir.mkdir()
+            (font_dir / "NOTICE.txt").write_bytes(b"Font copyright")
+            (font_dir / "OFL.txt").write_bytes(b"Font license")
+            binary = bytearray(132)
+            binary[:2] = b"MZ"
+            struct.pack_into("<I", binary, 0x3C, 0x70)
+            binary[0x70:0x74] = bytes((80, 69, 0, 0))
+            struct.pack_into("<H", binary, 0x74, 0x8664)
+
+            out = artifacts.write_windows_package(root / "output", bytes(binary), "1.2.3", font_dir)
+            self.assertEqual(out.parent, root / "output")
+            self.assertIn("1.2.3-snapshot-windows-x64-", out.name)
+            self.assertEqual((out / "OCTOPUS.exe").read_bytes(), binary)
+            packed = (out / f"{out.name}.zip").read_bytes()
+            with zipfile.ZipFile(io.BytesIO(packed)) as outer:
+                self.assertEqual(set(outer.namelist()), {"OCTOPUS.exe", "FONT-NOTICE.txt", "FONT-OFL.txt"})
+                self.assertEqual(outer.read("OCTOPUS.exe"), binary)
+                self.assertEqual(outer.read("FONT-OFL.txt"), b"Font license")
+            self.assertEqual(artifacts.write_windows_package(root / "output", bytes(binary), "1.2.3", font_dir), out)
+            (out / "OCTOPUS.exe").write_bytes(b"modified file")
+            with self.assertRaisesRegex(FileExistsError, "already exists"):
+                artifacts.write_windows_package(root / "output", bytes(binary), "1.2.3", font_dir)
+            self.assertEqual((out / "OCTOPUS.exe").read_bytes(), b"modified file")
+
+    def test_invalid_executable_is_not_packaged_as_windows(self):
+        with self.assertRaisesRegex(ValueError, "Windows PE"):
+            artifacts.windows_architecture(b"not an executable")
+
+    def test_capture_rejects_excess_columns_before_invoking_cargo(self):
+        args = Namespace(run="qa-width-edge-unit-test", cols=501, rows=180)
+        with (
+            patch("artifacts.importlib.util.find_spec", return_value=object()),
+            patch("artifacts.build_executable", side_effect=AssertionError("build reached")),
+        ):
+            with self.assertRaisesRegex(ValueError, "80-500 columns"):
+                artifacts.capture_scenes(args)
+            args.cols = 500
+            with self.assertRaisesRegex(AssertionError, "build reached"):
+                artifacts.capture_scenes(args)
+
+    def test_run_name_cannot_escape_qa_directory(self):
+        self.assertEqual(artifacts.run_name("december-19_ok"), "december-19_ok")
+        for bad in ("", "..", "prefix/child", r"..\\child", "é", "x" * 65):
+            with self.subTest(name=bad), self.assertRaises(ValueError):
+                artifacts.run_name(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

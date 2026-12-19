@@ -6,6 +6,7 @@ use crate::world::{RayHit, World, WORLD_X, WORLD_Z};
 pub const PLAYER_HALF_WIDTH: f32 = 0.30;
 pub const PLAYER_HEIGHT: f32 = 1.80;
 pub const PLAYER_EYE_HEIGHT: f32 = 1.62;
+pub const MAX_PLAYER_Y: f32 = crate::world::WORLD_Y as f32 + 12.0;
 pub const REACH: f32 = 6.0;
 pub const WALK_SPEED: f32 = 4.8;
 pub const SPRINT_SPEED: f32 = 7.3;
@@ -82,24 +83,42 @@ fn approach(current: f32, target: f32, delta: f32) -> f32 {
     }
 }
 
+const CONTACT_EPS: f32 = 1e-4;
+
+#[inline]
+fn footprint(center: f32) -> std::ops::RangeInclusive<i32> {
+    (center - PLAYER_HALF_WIDTH).floor() as i32
+        ..=(center + PLAYER_HALF_WIDTH - CONTACT_EPS).floor() as i32
+}
+
+#[inline]
+fn solid_layer(world: &World, pos: Vec3, y: i32) -> bool {
+    footprint(pos.z).any(|z| footprint(pos.x).any(|x| is_solid(world.get(x, y, z))))
+}
+
 pub fn collides(world: &World, pos: Vec3) -> bool {
-    let min_x = (pos.x - PLAYER_HALF_WIDTH).floor() as i32;
-    let max_x = (pos.x + PLAYER_HALF_WIDTH - 1e-4).floor() as i32;
-    let min_y = (pos.y).floor() as i32;
-    let max_y = (pos.y + PLAYER_HEIGHT - 1e-4).floor() as i32;
-    let min_z = (pos.z - PLAYER_HALF_WIDTH).floor() as i32;
-    let max_z = (pos.z + PLAYER_HALF_WIDTH - 1e-4).floor() as i32;
-    for y in min_y..=max_y {
-        for z in min_z..=max_z {
-            for x in min_x..=max_x {
-                let id = world.get(x, y, z);
-                if is_solid(id) {
-                    return true;
-                }
-            }
-        }
+    let bottom = pos.y.floor() as i32;
+    let top = (pos.y + PLAYER_HEIGHT - CONTACT_EPS).floor() as i32;
+    (bottom..=top).any(|y| solid_layer(world, pos, y))
+}
+
+// Check each voxel face crossed by the feet or head, not just the final AABB:
+// at terminal velocity an 80 ms frame can skip an entire one-block platform.
+fn vertical_contact(world: &World, pos: Vec3, dy: f32) -> Option<f32> {
+    if dy < 0.0 {
+        let first = pos.y.floor() as i32 - 1;
+        let last = (pos.y + dy).ceil() as i32 - 1;
+        (last..=first)
+            .rev()
+            .find(|&y| solid_layer(world, pos, y))
+            .map(|y| y as f32 + 1.0)
+    } else {
+        let first = (pos.y + PLAYER_HEIGHT - CONTACT_EPS).floor() as i32 + 1;
+        let last = (pos.y + dy + PLAYER_HEIGHT).floor() as i32;
+        (first..=last)
+            .find(|&y| solid_layer(world, pos, y))
+            .map(|y| y as f32 - PLAYER_HEIGHT)
     }
-    false
 }
 
 fn block_at(world: &World, pos: Vec3) -> u8 {
@@ -196,7 +215,7 @@ pub fn update_player(player: &mut Player, world: &World, input: MoveInput, dt: f
         candidate.z += dz;
         if !collides(world, candidate) {
             player.pos.z = candidate.z;
-        } else if can_step {
+        } else if can_step && stepped == 0.0 {
             let mut step = candidate;
             step.y += 1.0;
             if !collides(world, step) {
@@ -213,16 +232,13 @@ pub fn update_player(player: &mut Player, world: &World, input: MoveInput, dt: f
 
     let dy = player.vel.y * dt;
     if dy.abs() > 1e-7 {
-        let mut candidate = player.pos;
-        candidate.y += dy;
-        if !collides(world, candidate) {
-            player.pos.y = candidate.y;
-            player.on_ground = false;
-        } else {
-            if dy < 0.0 {
-                player.on_ground = true;
-            }
+        if let Some(contact_y) = vertical_contact(world, player.pos, dy) {
+            player.pos.y = contact_y;
+            player.on_ground = dy < 0.0;
             player.vel.y = 0.0;
+        } else {
+            player.pos.y += dy;
+            player.on_ground = false;
         }
     }
 
@@ -246,8 +262,8 @@ pub fn update_player(player: &mut Player, world: &World, input: MoveInput, dt: f
         player.pos.y = 1.0;
         player.vel.y = 0.0;
     }
-    if player.pos.y > (crate::world::WORLD_Y as f32 + 12.0) {
-        player.pos.y = crate::world::WORLD_Y as f32 + 12.0;
+    if player.pos.y > MAX_PLAYER_Y {
+        player.pos.y = MAX_PLAYER_Y;
         player.vel.y = 0.0;
     }
 
@@ -307,9 +323,6 @@ pub fn break_block(world: &mut World, player: &Player) -> BreakOutcome {
     if hit.block == BEDROCK {
         return BreakOutcome::Bedrock;
     }
-    world.set(hit.x, hit.y, hit.z, AIR);
-    let mut extra = 0;
-
     let mut flooded = false;
     for (dx, dy, dz) in [
         (1, 0, 0),
@@ -324,15 +337,15 @@ pub fn break_block(world: &mut World, player: &Player) -> BreakOutcome {
             break;
         }
     }
-    if flooded {
-        world.set(hit.x, hit.y, hit.z, WATER);
-    } else if hit.block == CACTUS {
-        let mut y = hit.y + 1;
-        while world.get(hit.x, y, hit.z) == CACTUS {
-            world.set(hit.x, y, hit.z, AIR);
-            extra += 1;
-            y += 1;
-        }
+    world.set(hit.x, hit.y, hit.z, if flooded { WATER } else { AIR });
+    // Losing support detaches a whole column, whether its base was a cactus
+    // segment or sand and regardless of water flowing into the vacated cell.
+    let mut extra = 0;
+    let mut y = hit.y + 1;
+    while world.get(hit.x, y, hit.z) == CACTUS {
+        world.set(hit.x, y, hit.z, AIR);
+        extra += 1;
+        y += 1;
     }
     BreakOutcome::Broken {
         hit,
@@ -379,20 +392,120 @@ mod tests {
     use crate::world::{save_world, SaveMeta};
 
     fn flat_test_world() -> World {
-        let mut world = World::generate(909);
-        for y in 44..60 {
-            for z in 40..60 {
-                for x in 40..60 {
-                    world.set(x, y, z, AIR);
-                }
-            }
-        }
+        // Physics fixtures only need an isolated empty volume and a known floor.
+        let mut world =
+            World::from_parts(909, vec![AIR; WORLD_X * crate::world::WORLD_Y * WORLD_Z]).unwrap();
         for z in 40..60 {
             for x in 40..60 {
                 world.set(x, 44, z, GRASS);
             }
         }
         world
+    }
+
+    #[test]
+    fn regression_fast_fall_meets_first_solid_surface() {
+        let mut world = flat_test_world();
+        world.set(50, 51, 50, STONE);
+        // The 80 ms low-FPS frame ends with the whole body below the slab.
+        for (start_y, speed, dt) in [(52.1, -42.0, 0.08), (52.35, -17.0, 0.033)] {
+            let mut player = Player::new(Vec3::new(50.5, start_y, 50.5), 0.0);
+            player.vel.y = speed;
+            update_player(&mut player, &world, MoveInput::default(), dt);
+            assert!(
+                (player.pos.y - 52.0).abs() < 0.0002,
+                "feet should meet the nearest block face, got {}",
+                player.pos.y
+            );
+            assert!(player.on_ground);
+            assert_eq!(player.vel.y, 0.0);
+        }
+        // Do not stop a neighbouring player on the platform outside their footprint.
+        let mut beside = Player::new(Vec3::new(49.65, 52.1, 50.5), 0.0);
+        beside.vel.y = -42.0;
+        update_player(&mut beside, &world, MoveInput::default(), 0.08);
+        assert!(beside.pos.y < 50.0 && !beside.on_ground);
+        let mut rising = Player::new(Vec3::new(50.5, 48.99, 50.5), 0.0);
+        rising.vel.y = JUMP_SPEED;
+        update_player(&mut rising, &world, MoveInput::default(), 0.05);
+        assert!((rising.pos.y + PLAYER_HEIGHT - 51.0).abs() < 0.0002);
+        assert!(!rising.on_ground);
+        assert_eq!(rising.vel.y, 0.0);
+    }
+
+    #[test]
+    fn regression_diagonal_auto_step_is_at_most_one_block_per_update() {
+        let mut world = flat_test_world();
+        world.set(51, 45, 50, STONE);
+        world.set(51, 45, 49, STONE);
+        world.set(51, 46, 49, STONE);
+        let mut player = Player::new(Vec3::new(50.69, 45.0, 50.31), 0.0);
+        player.on_ground = true;
+        let diagonal = MoveInput {
+            forward: 1.0,
+            strafe: 1.0,
+            ..Default::default()
+        };
+        update_player(&mut player, &world, diagonal, 0.08);
+        assert!(
+            (player.pos.y - 46.0).abs() < 0.0002,
+            "cannot climb both sides of a corner in one update: {}",
+            player.pos.y
+        );
+        assert!(!collides(&world, player.pos));
+    }
+
+    #[test]
+    fn regression_mining_sand_clears_the_cactus_it_supported() {
+        let mut world = flat_test_world();
+        world.set(50, 45, 47, RED_SAND);
+        world.set(50, 46, 47, CACTUS);
+        world.set(50, 47, 47, CACTUS);
+        let mut player = Player::new(Vec3::new(50.5, 45.0, 50.5), 0.0);
+        player.pitch = -0.37;
+        let outcome = break_block(&mut world, &player);
+        assert!(
+            matches!(
+                outcome,
+                BreakOutcome::Broken {
+                    flooded: false,
+                    extra_blocks: 2,
+                    ..
+                }
+            ),
+            "mining a cactus' support should clear the stack: {outcome:?}"
+        );
+        for y in 45..48 {
+            assert_eq!(world.get(50, y, 47), AIR);
+        }
+    }
+
+    #[test]
+    fn regression_wet_cactus_still_breaks_unsupported_upper_column() {
+        let mut world = flat_test_world();
+        for y in 45..48 {
+            world.set(50, y, 47, CACTUS);
+        }
+        world.set(51, 45, 47, WATER);
+        let mut player = Player::new(Vec3::new(50.5, 45.0, 50.5), 0.0);
+        player.pitch = -0.37;
+        let hit = target_block(&world, &player).unwrap();
+        assert_eq!((hit.x, hit.y, hit.z), (50, 45, 47));
+        let outcome = break_block(&mut world, &player);
+        assert!(
+            matches!(
+                outcome,
+                BreakOutcome::Broken {
+                    flooded: true,
+                    extra_blocks: 2,
+                    ..
+                }
+            ),
+            "flooding the base should not keep the rest of the cactus floating: {outcome:?}"
+        );
+        assert_eq!(world.get(50, 45, 47), WATER);
+        assert_eq!(world.get(50, 46, 47), AIR);
+        assert_eq!(world.get(50, 47, 47), AIR);
     }
 
     #[test]

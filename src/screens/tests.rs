@@ -302,3 +302,87 @@ fn parallel_glyph_modes_match_serial_conversion() {
         assert_eq!(parallel.cells, serial.cells, "braille {cols}x{rows}");
     }
 }
+
+#[test]
+fn polish_menu_focus_markers_stay_aligned_on_minimum_and_normal_windows() {
+    for (w, h) in [(MIN_COLS, MIN_ROWS), (120, 40)] {
+        let focus = 1;
+        let mut title = test_canvas(w, h);
+        draw_title(
+            &mut title,
+            &TitleModel {
+                selection: focus,
+                can_continue: true,
+                note: "山河如故",
+                time: 0.0,
+            },
+        );
+        let title_hit = title_layout(w, h, true).item_rect(focus);
+        let mut pause = test_canvas(w, h);
+        draw_pause(
+            &mut pause,
+            &PauseModel {
+                selection: focus,
+                seed: 493,
+                hour: 18.2,
+                mined: 14,
+                placed: 17,
+                save_name: "local.octo",
+                status: None,
+            },
+        );
+        let pause_hit = pause_layout(w, h).item_rect(focus);
+        let mut confirm = test_canvas(w, h);
+        draw_confirm_new(
+            &mut confirm,
+            &ConfirmModel {
+                selection: focus,
+                seed: 493,
+                backup_note: "保留备份",
+            },
+        );
+        let confirm_hit = confirm_item_rect(w, h, focus);
+        for (canvas, rect) in [
+            (&title, title_hit),
+            (&pause, pause_hit),
+            (&confirm, confirm_hit),
+        ] {
+            let cell = canvas.cells[rect.y as usize * w + (rect.x + 1) as usize];
+            assert_eq!(cell.ch, '▸', "marker aligned to selection at {w}x{h}");
+            assert_eq!(cell.fg, C_CORAL, "selected markers share the coral accent");
+            assert_ne!(cell.bg, C_CREAM, "focus should not flash a cream stripe");
+        }
+    }
+}
+
+#[test]
+fn polish_hud_renders_the_full_last_hotbar_page_number_on_minimum_window() {
+    let world = World::generate(493);
+    let spawn = world.find_spawn();
+    let player = Player::new(spawn.pos, spawn.yaw);
+    let mut canvas = test_canvas(MIN_COLS, MIN_ROWS);
+    let page = PALETTE_PAGES - 1;
+    let slot = (0..9)
+        .rev()
+        .find(|&slot| palette_block(page, slot).is_some())
+        .unwrap();
+    let block = palette_block(page, slot).unwrap();
+    draw_hud(
+        &mut canvas,
+        &HudModel {
+            octant: false,
+            idle: 0.0,
+            world: &world,
+            player: &player,
+            target: None,
+            hour: 18.2,
+            frozen: false,
+            page,
+            slot,
+            toast: None,
+        },
+    );
+    let plain = canvas.to_ansi(false);
+    assert!(plain.contains(def(block).name_zh));
+    assert!(plain.contains(&format!("{}/{}", PALETTE_PAGES, PALETTE_PAGES)));
+}

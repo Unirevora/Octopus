@@ -175,7 +175,7 @@ pub static COMMAND_SPECS: [CommandSpec; 17] = [
     },
 ];
 
-static BLOCK_ALIASES: [&[&str]; BLOCK_COUNT as usize] = [
+static BLOCK_ALIASES: [&[&str]; crate::block::EXPANSION_START as usize] = [
     &["air", "空气"],
     &["grass", "草方块", "草", "grass_block"],
     &["dirt", "泥土", "土", "土块"],
@@ -571,6 +571,7 @@ pub fn parse_block_any(token: &str) -> Option<u8> {
         .iter()
         .position(|aliases| aliases.contains(&key.as_str()))
         .map(|index| index as u8)
+        .or_else(|| crate::block::lookup_material(&key))
 }
 
 pub fn parse_block_hotbar(token: &str) -> Option<u8> {

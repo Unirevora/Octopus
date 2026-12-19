@@ -910,11 +910,8 @@ fn block_parsing_covers_all_ids_numbers_and_whitespace() {
     assert_eq!(parse_block_any("57"), Some(crate::block::JUNGLE_LOG));
     assert_eq!(parse_block_any("71"), Some(crate::block::DEAD_BUSH));
     assert_eq!(parse_block_any("72"), Some(block::ORANGE_WOOL));
-    assert_eq!(
-        parse_block_any(&(BLOCK_COUNT - 1).to_string()),
-        Some(block::BLACK_STAINED_GLASS)
-    );
-    assert_eq!(parse_block_any("101"), None);
+    assert_eq!(parse_block_any("100"), Some(block::BLACK_STAINED_GLASS));
+    assert_eq!(parse_block_any("101"), Some(block::GRANITE));
     assert_eq!(parse_block_any("ｓｔｏｎｅ"), Some(STONE));
     assert_eq!(parse_block_any("stone bricks"), Some(STONE_BRICKS));
     assert_eq!(parse_block_any("OAK LOG"), Some(LOG));
@@ -1044,7 +1041,7 @@ fn colored_wool_and_stained_glass_aliases_parse() {
     for (alias, id) in aliases {
         assert_eq!(parse_block_any(alias), Some(*id), "{alias}");
     }
-    assert_eq!(parse_block_any("101"), None);
+    assert_eq!(parse_block_any("101"), Some(block::GRANITE));
 }
 
 #[test]
@@ -1144,4 +1141,100 @@ fn settings_and_utility_commands_parse_with_validation() {
     assert!(err("/settings unknown").contains("/settings"));
     assert!(err("/save extra").contains("/save"));
     assert!(err("/worldinfo extra").contains("/worldinfo"));
+}
+
+#[test]
+fn expanded_palette_materials_are_selectable_and_saveable() {
+    // Storage, command parsing and the creative bar must all agree on these IDs.
+    // ID 100 and its quick slot are the last entries from the original palette.
+    assert_eq!(parse_block_any("black_stained_glass"), Some(100));
+    assert_eq!(hotbar_position(100), Some((11, 6)));
+    let samples = [
+        ("granite", "花岗岩"),
+        ("deepslate_tiles", "深板岩瓦"),
+        ("quartz_pillar", "石英柱"),
+        ("oxidized_cut_copper", "氧化切制铜块"),
+        ("cherry_planks", "樱花木板"),
+        ("ochre_froglight", "赭黄蛙明灯"),
+        ("cyan_concrete", "青色混凝土"),
+        ("red_terracotta", "红色陶瓦"),
+    ];
+    for (slug, zh) in samples {
+        let id = parse_block_hotbar(slug).unwrap_or_else(|| panic!("unselectable: {slug}"));
+        assert!(id > 100);
+        assert_eq!(parse_block_hotbar(zh), Some(id));
+        assert_eq!(parse_block_hotbar(&slug.replace('_', "")), Some(id));
+        let (page, slot) = hotbar_position(id).unwrap();
+        assert_eq!(palette_block(page, slot), Some(id));
+        assert!(
+            crate::block::inventory_tab_items(crate::block::inventory_tab_for_block(id))
+                .contains(&id)
+        );
+    }
+    assert_eq!(
+        parse_block_hotbar("氧化的切制铜块"),
+        Some(block::OXIDIZED_CUT_COPPER)
+    );
+    let ids: Vec<u8> = (0..BLOCK_COUNT).collect();
+    let (mode, payload) = crate::world::encode_save_blocks(&ids);
+    assert_eq!(
+        crate::world::decode_save_blocks(mode, &payload, ids.len()).unwrap(),
+        ids
+    );
+    let repeated: Vec<u8> = ids.iter().flat_map(|&id| [id; 8]).collect();
+    let (mode, payload) = crate::world::encode_save_blocks(&repeated);
+    assert_eq!(mode, 1);
+    assert_eq!(
+        crate::world::decode_save_blocks(mode, &payload, repeated.len()).unwrap(),
+        repeated
+    );
+}
+
+#[test]
+fn building_expansion_preserves_slots_and_uses_high_bytes_in_v4() {
+    use crate::block::{def, inventory_tab_items, is_targetable, is_valid_id};
+
+    assert_eq!(hotbar_position(100), Some((11, 6)));
+    assert_eq!(hotbar_position(186), Some((21, 6)));
+    assert_eq!(palette_block(21, 7), None);
+    for (id, english, chinese, tab) in [
+        (187, "polished_tuff", "磨制凝灰岩", 0),
+        (196, "chiseled_red_sandstone", "錾制红砂岩", 0),
+        (204, "gilded_blackstone", "镶金黑石", 2),
+        (205, "stripped_oak_log", "去皮橡木原木", 0),
+        (215, "warped_planks", "诡异木板", 0),
+        (226, "oxidized_chiseled_copper", "氧化的雕纹铜块", 0),
+        (234, "chiseled_bookshelf", "雕纹书架", 3),
+        (238, "pearlescent_froglight", "珠光蛙明灯", 3),
+        (254, "black_glazed_terracotta", "黑色带釉陶瓦", 1),
+    ] {
+        assert_eq!(
+            ok(&format!("/give {english}")),
+            CommandAction::GiveBlock(id)
+        );
+        assert_eq!(
+            ok(&format!("/give {chinese}")),
+            CommandAction::GiveBlock(id)
+        );
+        assert_eq!(def(id).name_zh, chinese);
+        assert!(
+            inventory_tab_items(tab).contains(&id),
+            "missing {english} in tab {tab}"
+        );
+    }
+    assert_eq!(parse_block_hotbar("254"), Some(254));
+    assert!(is_valid_id(254));
+    assert!(!is_valid_id(255));
+    assert!(!is_targetable(255));
+    assert_eq!(parse_block_any("255"), None);
+
+    // Literal v4 runs representing a previous release's material and the newest one.
+    let blocks = [186, 186, 186, 186, 254, 254, 254, 254];
+    let (mode, payload) = crate::world::encode_save_blocks(&blocks);
+    assert_eq!(mode, 1);
+    assert_eq!(payload, [186, 4, 0, 254, 4, 0]);
+    assert_eq!(
+        crate::world::decode_save_blocks(1, &[186, 4, 0, 254, 4, 0], 8).unwrap(),
+        blocks
+    );
 }

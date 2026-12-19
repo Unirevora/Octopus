@@ -8,6 +8,7 @@ pub use crate::block::*;
 
 mod base;
 mod decor;
+mod materials;
 mod plants;
 mod variants;
 
@@ -516,6 +517,7 @@ pub fn sample(block: u8, face: FaceInfo, u: f32, v: f32, bx: i32, by: i32, bz: i
         RED_MUSHROOM => mushroom_pixel(true, tx, ty, seed),
         BROWN_MUSHROOM => mushroom_pixel(false, tx, ty, seed),
         DEAD_BUSH => dead_bush_pixel(tx, ty, seed),
+        EXPANSION_START..=LAST_BLOCK_ID => materials::sample_material(block, face, tx, ty, seed),
         _ => opaque(Vec3::new(1.0, 0.0, 1.0)),
     }
 }

@@ -97,35 +97,19 @@ fn texture_pack_directory_resolves_direct_and_nested_paths() {
 }
 
 #[test]
-fn legacy_save_purge_keeps_current_and_unrelated_files() {
-    let root = env::temp_dir().join(format!("octopus-purge-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+fn incompatible_save_is_preserved_until_a_replacement_is_saved() {
+    let root = env::temp_dir().join(format!("octopus-preserve-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
-    let header = |version: u16, dims: [usize; 3]| {
-        let mut data = Vec::new();
-        data.extend_from_slice(b"OCTO");
-        data.extend_from_slice(&version.to_le_bytes());
-        data.extend_from_slice(&0u64.to_le_bytes());
-        for size in dims {
-            data.extend_from_slice(&(size as u32).to_le_bytes());
-        }
-        data.resize(32, 0);
-        data
-    };
-    fs::write(root.join("old.octo"), header(3, [512, 128, 512])).unwrap();
-    fs::write(root.join("old-backup.octo"), header(2, [256, 96, 256])).unwrap();
-    fs::write(
-        root.join("current.octo"),
-        header(SAVE_VERSION, [WORLD_X, WORLD_Y, WORLD_Z]),
-    )
-    .unwrap();
-    fs::write(root.join("notes.txt"), b"keep me").unwrap();
-    assert_eq!(purge_legacy_saves(&root), 2);
-    assert!(!root.join("old.octo").exists());
-    assert!(!root.join("old-backup.octo").exists());
-    assert!(root.join("current.octo").exists());
-    assert!(root.join("notes.txt").exists());
-    let _ = fs::remove_dir_all(&root);
+    let path = root.join("old.octo");
+    let original = b"OCTO\x03\x00012345678901234567890123456789";
+    fs::write(&path, original).unwrap();
+    let cli = parse_args(&["--save".into(), path.to_string_lossy().into_owned()]).unwrap();
+    let startup = prepare_live_startup(&cli);
+    assert!(startup.backup_pending);
+    assert!(startup.loaded_meta.is_none());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(root).unwrap();
 }
 
 #[test]

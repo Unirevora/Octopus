@@ -150,7 +150,10 @@ impl TexturePack {
         if !root.is_dir() {
             return Err(format!("材质包目录不存在：{}", root.display()));
         }
-        let bases = texture_bases(root);
+        let bases: Vec<_> = texture_bases(root)
+            .into_iter()
+            .filter(|dir| dir.is_dir())
+            .collect();
         let name = root
             .file_name()
             .and_then(|part| part.to_str())
@@ -167,12 +170,18 @@ impl TexturePack {
             warnings: Vec::new(),
         };
         let mut cache: HashMap<(PathBuf, Tint), Option<usize>> = HashMap::new();
+        // Flat blocks share all six faces, including their misses in partial packs.
+        // Resolve each alias-list and tint once instead of probing the filesystem per face.
+        let mut resolved = HashMap::new();
         for block in 1..BLOCK_COUNT {
             let spec = block_spec(block);
             for slot in 0..FACE_SLOTS {
                 let names = spec.aliases(slot);
                 let tint = tint_for(block, slot);
-                match pack.load_first(&bases, names, tint, &mut cache) {
+                let tile = resolved
+                    .entry((names, tint))
+                    .or_insert_with(|| pack.load_first(&bases, names, tint, &mut cache));
+                match *tile {
                     Some(tile) => {
                         pack.bindings[block as usize][slot] = tile as i16;
                         pack.bound_faces += 1;
@@ -356,6 +365,17 @@ fn fronted(
     }
 }
 
+// Most vanilla-facing resource pack columns use <texture>_top for both ends.
+macro_rules! column {
+    ($texture:literal) => {
+        layered(
+            &[concat!($texture, "_top")],
+            &[concat!($texture, "_top")],
+            &[$texture],
+        )
+    };
+}
+
 fn block_spec(block: u8) -> FaceSpec {
     let none = simple(NO_NAMES);
     match block {
@@ -506,7 +526,94 @@ fn block_spec(block: u8) -> FaceSpec {
         GREEN_STAINED_GLASS => simple(&["green_stained_glass", "glass_green"]),
         RED_STAINED_GLASS => simple(&["red_stained_glass", "glass_red"]),
         BLACK_STAINED_GLASS => simple(&["black_stained_glass", "glass_black"]),
-        _ => none,
+        CHERRY_LOG => layered(&["cherry_log_top"], &["cherry_log_top"], &["cherry_log"]),
+        MANGROVE_LOG => layered(
+            &["mangrove_log_top"],
+            &["mangrove_log_top"],
+            &["mangrove_log"],
+        ),
+        BASALT => layered(&["basalt_top"], &["basalt_top"], &["basalt_side"]),
+        POLISHED_BASALT => layered(
+            &["polished_basalt_top"],
+            &["polished_basalt_top"],
+            &["polished_basalt_side"],
+        ),
+        DEEPSLATE => layered(&["deepslate_top"], &["deepslate_top"], &["deepslate"]),
+        QUARTZ_BLOCK => layered(
+            &["quartz_block_top"],
+            &["quartz_block_bottom"],
+            &["quartz_block_side"],
+        ),
+        QUARTZ_PILLAR => layered(
+            &["quartz_pillar_top"],
+            &["quartz_pillar_top"],
+            &["quartz_pillar"],
+        ),
+        SMOOTH_QUARTZ => simple(&["quartz_block_bottom", "smooth_quartz"]),
+        OCHRE_FROGLIGHT => layered(
+            &["ochre_froglight_top"],
+            &["ochre_froglight_top"],
+            &["ochre_froglight_side"],
+        ),
+        SMOOTH_SANDSTONE => simple(&["sandstone_top", "smooth_sandstone"]),
+        SMOOTH_RED_SANDSTONE => simple(&["red_sandstone_top", "smooth_red_sandstone"]),
+        CUT_SANDSTONE => layered(&["sandstone_top"], &["sandstone_top"], &["cut_sandstone"]),
+        CUT_RED_SANDSTONE => layered(
+            &["red_sandstone_top"],
+            &["red_sandstone_top"],
+            &["cut_red_sandstone"],
+        ),
+        CHISELED_SANDSTONE => layered(
+            &["sandstone_top"],
+            &["sandstone_top"],
+            &["chiseled_sandstone"],
+        ),
+        CHISELED_RED_SANDSTONE => layered(
+            &["red_sandstone_top"],
+            &["red_sandstone_top"],
+            &["chiseled_red_sandstone"],
+        ),
+        CHISELED_QUARTZ_BLOCK => column!("chiseled_quartz_block"),
+        CHISELED_TUFF => column!("chiseled_tuff"),
+        CHISELED_TUFF_BRICKS => column!("chiseled_tuff_bricks"),
+        PURPUR_PILLAR => column!("purpur_pillar"),
+        STRIPPED_OAK_LOG => column!("stripped_oak_log"),
+        STRIPPED_SPRUCE_LOG => column!("stripped_spruce_log"),
+        STRIPPED_BIRCH_LOG => column!("stripped_birch_log"),
+        STRIPPED_JUNGLE_LOG => column!("stripped_jungle_log"),
+        STRIPPED_ACACIA_LOG => column!("stripped_acacia_log"),
+        STRIPPED_DARK_OAK_LOG => column!("stripped_dark_oak_log"),
+        STRIPPED_CHERRY_LOG => column!("stripped_cherry_log"),
+        STRIPPED_MANGROVE_LOG => column!("stripped_mangrove_log"),
+        BAMBOO_BLOCK => column!("bamboo_block"),
+        CRIMSON_STEM => column!("crimson_stem"),
+        WARPED_STEM => column!("warped_stem"),
+        STRIPPED_CRIMSON_STEM => column!("stripped_crimson_stem"),
+        STRIPPED_WARPED_STEM => column!("stripped_warped_stem"),
+        MAGMA_BLOCK => simple(&["magma", "magma_block"]),
+        CHISELED_BOOKSHELF => fronted(
+            &["chiseled_bookshelf_top"],
+            &["chiseled_bookshelf_top"],
+            &["chiseled_bookshelf_side"],
+            &["chiseled_bookshelf_empty", "chiseled_bookshelf_side"],
+        ),
+        HAY_BLOCK => layered(&["hay_block_top"], &["hay_block_top"], &["hay_block_side"]),
+        DRIED_KELP_BLOCK => layered(
+            &["dried_kelp_top"],
+            &["dried_kelp_bottom"],
+            &["dried_kelp_side"],
+        ),
+        VERDANT_FROGLIGHT => layered(
+            &["verdant_froglight_top"],
+            &["verdant_froglight_top"],
+            &["verdant_froglight_side"],
+        ),
+        PEARLESCENT_FROGLIGHT => layered(
+            &["pearlescent_froglight_top"],
+            &["pearlescent_froglight_top"],
+            &["pearlescent_froglight_side"],
+        ),
+        _ => material(block).map_or(none, |m| simple(m.filenames)),
     }
 }
 
@@ -915,6 +1022,63 @@ mod tests {
         let right = pack.sample(DIRT, SIDE, 15, 0).unwrap();
         assert!(close(left.color.x, 1.0) && close(left.alpha, 1.0));
         assert_eq!(right.alpha, 0.0);
+    }
+
+    #[test]
+    fn binds_expansion_pillars_logs_and_plain_material_pack_faces() {
+        let root = TempDirectory::new("material-faces");
+        let modern = root.0.join("assets/minecraft/textures/block");
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        for (name, color) in [
+            ("quartz_pillar", red),
+            ("quartz_pillar_top", blue),
+            ("cherry_log", red),
+            ("cherry_log_top", blue),
+            ("black_terracotta", blue),
+        ] {
+            write_png(&modern.join(format!("{name}.png")), 1, 1, |_, _| color);
+        }
+        let pack = TexturePack::load(&root.0).unwrap();
+        for block in [QUARTZ_PILLAR, CHERRY_LOG] {
+            assert!(close(pack.sample(block, SIDE, 3, 5).unwrap().color.x, 1.0));
+            assert!(close(pack.sample(block, TOP, 3, 5).unwrap().color.z, 1.0));
+        }
+        assert!(close(
+            pack.sample(BLACK_TERRACOTTA, SIDE, 3, 5).unwrap().color.z,
+            1.0
+        ));
+        assert!(pack.sample(CALCITE, SIDE, 3, 5).is_none());
+    }
+
+    #[test]
+    fn building_expansion_loads_directional_trim_and_highest_id_from_pack() {
+        let root = TempDirectory::new("trim-faces");
+        let modern = root.0.join("assets/minecraft/textures/block");
+        let red = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        let blue = [0, 0, 255, 255];
+        for (name, color) in [
+            ("sandstone_top", blue),
+            ("cut_sandstone", red),
+            ("stripped_oak_log", green),
+            ("stripped_oak_log_top", blue),
+            ("chiseled_bookshelf_occupied", green),
+            ("chiseled_bookshelf_empty", red),
+            ("chiseled_bookshelf_side", blue),
+            ("black_glazed_terracotta", green),
+        ] {
+            write_png(&modern.join(format!("{name}.png")), 1, 1, |_, _| color);
+        }
+
+        let pack = TexturePack::load(&root.0).unwrap();
+        assert!(close(pack.sample(192, TOP, 0, 0).unwrap().color.z, 1.0));
+        assert!(close(pack.sample(192, SIDE, 0, 0).unwrap().color.x, 1.0));
+        assert!(close(pack.sample(205, TOP, 0, 0).unwrap().color.z, 1.0));
+        assert!(close(pack.sample(205, SIDE, 0, 0).unwrap().color.y, 1.0));
+        assert!(close(pack.sample(234, SIDE, 0, 0).unwrap().color.x, 1.0));
+        assert!(close(pack.sample(254, SIDE, 0, 0).unwrap().color.y, 1.0));
+        assert!(pack.sample(255, SIDE, 0, 0).is_none());
     }
 
     #[test]

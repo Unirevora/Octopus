@@ -63,7 +63,11 @@ impl App {
     fn report_save_failure(&mut self, flavor: SaveFlavor, error: &str) {
         match flavor {
             SaveFlavor::Explicit => {
-                self.save_status = Some(format!("保存失败：{error}"));
+                self.save_status = Some(if self.exit_save_failed {
+                    "保存失败 · F5 重试 · F10 放弃进度退出".into()
+                } else {
+                    format!("保存失败：{error}")
+                });
                 self.toast("保存失败，请检查存档目录", ToastTone::Warn);
                 audio::play(Sound::CommandError);
             }
@@ -87,11 +91,13 @@ impl App {
         if self.backup_pending && self.save_path.exists() {
             let backup = backup_path(&self.save_path);
             if let Err(err) = backup_world(&self.save_path, &backup) {
-                if flavor == SaveFlavor::Explicit {
+                if flavor == SaveFlavor::Explicit && !self.exit_save_failed {
                     let message = format!("备份旧存档失败：{err}");
                     self.save_status = Some(message);
                     self.toast("旧存档备份失败，已保留原文件", ToastTone::Warn);
                     audio::play(Sound::CommandError);
+                } else {
+                    self.report_save_failure(flavor, &err.to_string());
                 }
                 return false;
             }
@@ -111,6 +117,8 @@ impl App {
                 true
             }
             Err(err) => {
+                self.save_service = None;
+                self.saved_revision = None;
                 self.report_save_failure(flavor, &err.to_string());
                 false
             }
@@ -131,9 +139,7 @@ impl App {
         match outcome.result {
             Ok(()) => {
                 self.saved_revision = Some(outcome.revision);
-                if self.world.revision() == outcome.revision {
-                    self.dirty = false;
-                }
+                self.exit_save_failed = false;
                 if flavor == SaveFlavor::Explicit {
                     let status = format!("已保存  ·  世界时间 {}", format_hour(self.hour));
                     self.save_status = Some(status);
@@ -149,65 +155,52 @@ impl App {
         }
     }
 
-    pub(super) fn poll_save(&mut self) {
-        while let Some(received) = self.save_service.as_ref().map(SaveService::try_recv) {
-            let outcome = match received {
-                Ok(Some(outcome)) => outcome,
-                Ok(None) => break,
-                Err(err) => {
-                    let flavor = self.save_in_flight.take().unwrap_or(SaveFlavor::Silent);
-                    self.report_save_failure(flavor, &err.to_string());
-                    self.save_queued = None;
-                    self.save_service = None;
-                    break;
-                }
-            };
-            let flavor = self.save_in_flight.take().unwrap_or(SaveFlavor::Silent);
-            if self.handle_save_outcome(outcome, flavor) {
-                if let Some(queued) = self.save_queued.take() {
-                    let _ = self.submit_save_job(queued);
-                }
-            } else {
-                self.save_queued = None;
+    pub(super) fn finish_save(&mut self, received: std::io::Result<SaveOutcome>) -> bool {
+        let mut flavor = self.save_in_flight.take().unwrap_or(SaveFlavor::Silent);
+        if !matches!(&received, Ok(outcome) if outcome.result.is_ok()) {
+            // A failed automatic save also cancels any queued manual request.
+            if self.save_queued.take() == Some(SaveFlavor::Explicit) {
+                flavor = SaveFlavor::Explicit;
+            }
+        }
+        match received {
+            Ok(outcome) => self.handle_save_outcome(outcome, flavor),
+            Err(err) => {
+                // A new worker cannot use the previous worker's in-memory base.
+                self.save_service = None;
+                self.saved_revision = None;
+                self.report_save_failure(flavor, &err.to_string());
+                false
             }
         }
     }
 
-    fn flush_save_wait(&mut self) {
-        loop {
-            self.poll_save();
-            if self.save_in_flight.is_none() {
-                match self.save_queued.take() {
-                    Some(flavor) => {
-                        if !self.submit_save_job(flavor) {
-                            return;
-                        }
-                    }
-                    None => return,
-                }
-            }
-            let received = match self.save_service.as_ref() {
-                Some(service) => service.recv(),
-                None => return,
+    pub(super) fn poll_save(&mut self) {
+        while let Some(service) = self.save_service.as_ref() {
+            let received = match service.try_recv() {
+                Ok(None) => break,
+                Ok(Some(outcome)) => Ok(outcome),
+                Err(err) => Err(err),
             };
-            let flavor = self.save_in_flight.take().unwrap_or(SaveFlavor::Silent);
-            match received {
-                Ok(outcome) => {
-                    if !self.handle_save_outcome(outcome, flavor) {
-                        self.save_queued = None;
-                    }
-                }
-                Err(err) => {
-                    self.report_save_failure(flavor, &err.to_string());
-                    self.save_queued = None;
-                    return;
-                }
+            if !self.finish_save(received) {
+                break;
+            }
+            if let Some(queued) = self.save_queued.take() {
+                self.submit_save_job(queued);
             }
         }
+    }
+
+    fn wait_for_save(&mut self) -> bool {
+        let received = self
+            .save_service
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("存档服务不可用"))
+            .and_then(SaveService::recv);
+        self.finish_save(received)
     }
 
     pub(super) fn request_save_async(&mut self, explicit: bool) -> bool {
-        self.exit_save_failed = false;
         if self.no_save {
             if explicit {
                 self.save_status = Some("不存档模式：进度不会写入磁盘".to_string());
@@ -234,7 +227,6 @@ impl App {
     }
 
     pub(super) fn save_current(&mut self, explicit: bool) -> bool {
-        self.exit_save_failed = false;
         if self.no_save {
             if explicit {
                 self.save_status = Some("不存档模式：进度不会写入磁盘".to_string());
@@ -243,30 +235,16 @@ impl App {
             }
             return false;
         }
-        self.poll_save();
-        self.flush_save_wait();
-        let flavor = if explicit {
+        // The synchronous snapshot includes any queued edits and metadata.
+        let queued = self.save_queued.take();
+        if self.save_in_flight.is_some() {
+            self.wait_for_save();
+        }
+        let flavor = if explicit || queued == Some(SaveFlavor::Explicit) {
             SaveFlavor::Explicit
         } else {
             SaveFlavor::Silent
         };
-        if !self.submit_save_job(flavor) {
-            return false;
-        }
-        let received = match self.save_service.as_ref() {
-            Some(service) => service.recv(),
-            None => {
-                self.save_in_flight = None;
-                return false;
-            }
-        };
-        let flavor = self.save_in_flight.take().unwrap_or(flavor);
-        match received {
-            Ok(outcome) => self.handle_save_outcome(outcome, flavor),
-            Err(err) => {
-                self.report_save_failure(flavor, &err.to_string());
-                false
-            }
-        }
+        self.submit_save_job(flavor) && self.wait_for_save()
     }
 }

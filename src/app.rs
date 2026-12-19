@@ -19,7 +19,7 @@ use crate::math::{fnv1a64, hash_u32, Rng, Vec3, TAU};
 use crate::overlays::{self, CommandSuggestion, CommandViewModel};
 use crate::player::{
     block_intersects_player, break_block, collides, place_block, target_block, update_player,
-    BreakOutcome, MoveInput, PlaceOutcome, Player,
+    BreakOutcome, MoveInput, PlaceOutcome, Player, MAX_PLAYER_Y,
 };
 use crate::pointer;
 use crate::render::{
@@ -194,7 +194,6 @@ pub struct App {
     save_path: PathBuf,
     no_save: bool,
     backup_pending: bool,
-    dirty: bool,
     has_played: bool,
     exit_save_failed: bool,
     particles: Vec<crate::render::Particle>,
@@ -217,6 +216,7 @@ pub struct App {
     last_space_tap: Option<Instant>,
     space_down: bool,
     ime_command_active: bool,
+    terminal_active: bool,
     ime_focused: bool,
     ime_checked_at: Option<Instant>,
     cursor_hidden: bool,
@@ -287,10 +287,7 @@ impl App {
             mined = meta.mined;
             placed = meta.placed;
             play_seconds = meta.play_seconds;
-            if player.pos.y < 1.0
-                || player.pos.y > WORLD_Y as f32 + 10.0
-                || collides(&world, player.pos)
-            {
+            if player.pos.y < 1.0 || player.pos.y > MAX_PLAYER_Y || collides(&world, player.pos) {
                 player = Player::new(home.pos, home.yaw);
             }
             title_note = format!(
@@ -371,7 +368,6 @@ impl App {
             save_path,
             no_save,
             backup_pending,
-            dirty: false,
             has_played: start_in_play,
             exit_save_failed: false,
             particles: Vec::new(),
@@ -394,6 +390,7 @@ impl App {
             last_space_tap: None,
             space_down: false,
             ime_command_active: false,
+            terminal_active: true,
             ime_focused: false,
             ime_checked_at: None,
             cursor_hidden: false,
@@ -906,7 +903,7 @@ impl App {
     }
 
     fn sync_pointer_mode(&mut self) {
-        let hide = matches!(self.mode, Mode::Playing);
+        let hide = self.terminal_active && matches!(self.mode, Mode::Playing);
         if hide != self.cursor_hidden {
             pointer::set_hidden(hide);
             self.cursor_hidden = hide;
@@ -917,7 +914,28 @@ impl App {
         }
     }
 
+    pub fn set_terminal_focus(&mut self, active: bool) {
+        self.terminal_active = active;
+        self.ime_checked_at = None;
+        if !active {
+            self.focus_lost();
+        }
+        self.sync_pointer_mode();
+    }
+
+    fn focus_lost(&mut self) {
+        self.clear_input();
+        self.ime_checked_at = None;
+        self.ime_command_active = false;
+        self.ime_focused = false;
+        ime::restore_on_blur();
+    }
+
     fn sync_ime_mode(&mut self) {
+        if !self.terminal_active {
+            ime::restore_on_blur();
+            return;
+        }
         let command = matches!(self.mode, Mode::Command { .. });
         let now = Instant::now();
         let due = self
@@ -929,10 +947,10 @@ impl App {
         self.ime_checked_at = Some(now);
         if !ime::terminal_focused() {
             if self.ime_focused {
-                self.ime_command_active = false;
-                self.ime_focused = false;
+                self.focus_lost();
+            } else {
+                ime::restore_on_blur();
             }
-            ime::restore_on_blur();
             return;
         }
         let refocused = !self.ime_focused;
@@ -1038,7 +1056,6 @@ impl App {
         self.command_history.clear();
         self.command_history_pos = None;
         self.title_note = "一片尚未留下足迹的大陆".to_string();
-        self.dirty = true;
         self.has_played = true;
         self.hud_hidden = false;
         self.hud_idle = 0.0;
@@ -1086,8 +1103,7 @@ impl App {
                 flooded,
                 extra_blocks,
             } => {
-                self.dirty = true;
-                self.mined += 1 + extra_blocks as u64;
+                self.mined = self.mined.saturating_add(1 + extra_blocks as u64);
                 spawn_block_particles(
                     &mut self.particles,
                     hit.x,
@@ -1124,8 +1140,7 @@ impl App {
         let block = self.current_block();
         match place_block(&mut self.world, &self.player, block) {
             PlaceOutcome::Placed { x, y, z, block } => {
-                self.dirty = true;
-                self.placed += 1;
+                self.placed = self.placed.saturating_add(1);
                 spawn_block_particles(&mut self.particles, x, y, z, block, 5, &mut self.rng);
                 audio::block_place(block);
             }
@@ -1936,20 +1951,9 @@ impl App {
                 if !self.world.set(x, y, z, block) {
                     return Err("无法在该位置设置方块".to_string());
                 }
-                if old != block {
-                    self.dirty = true;
-                    if block != crate::block::AIR {
-                        self.placed += 1;
-                        spawn_block_particles(
-                            &mut self.particles,
-                            x,
-                            y,
-                            z,
-                            block,
-                            8,
-                            &mut self.rng,
-                        );
-                    }
+                if old != block && block != crate::block::AIR {
+                    self.placed = self.placed.saturating_add(1);
+                    spawn_block_particles(&mut self.particles, x, y, z, block, 8, &mut self.rng);
                 }
                 let message = if block == crate::block::AIR {
                     format!("已清除 ({x}, {y}, {z}) 的方块")
@@ -1995,9 +1999,8 @@ impl App {
                         }
                     }
                 }
-                if changed > 0 {
-                    self.dirty = true;
-                    self.placed += changed;
+                if block != crate::block::AIR {
+                    self.placed = self.placed.saturating_add(changed);
                 }
                 let message = format!(
                     "已填充 {} 个方块（{}）",
@@ -2124,6 +2127,7 @@ impl App {
             return self.request_quit();
         }
         if self.exit_save_failed
+            && self.save_in_flight.is_none()
             && self.mode == Mode::Paused
             && key.kind == KeyEventKind::Press
             && code == KeyCode::F(10)
@@ -2598,19 +2602,13 @@ impl App {
     }
 
     pub fn handle_pointer_event(&mut self, event: pointer::PointerEvent) -> AppSignal {
-        if self.mode != Mode::Playing {
+        if !self.terminal_active || self.mode != Mode::Playing {
             return AppSignal::Continue;
         }
         self.hud_idle = 0.0;
         match event {
             pointer::PointerEvent::Cancel => {
-                self.held_mouse = None;
-                self.edit_repeat_accum = 0.0;
-                self.held.clear();
-                self.modifiers = KeyModifiers::empty();
-                self.last_space_tap = None;
-                self.space_down = false;
-                self.edge_steer = None;
+                self.clear_input();
             }
             pointer::PointerEvent::Motion { dx, dy } => {
                 let dx = dx.clamp(-2048, 2048);
@@ -2685,6 +2683,7 @@ impl App {
     pub fn update(&mut self, dt: f32) {
         let dt = dt.clamp(0.001, 0.08);
         self.poll_save();
+        self.sync_ime_mode();
         self.anim_time += dt;
         let instant_fps = 1.0 / dt;
         if instant_fps.is_finite() {
@@ -2720,7 +2719,14 @@ impl App {
                 self.player.yaw = (self.player.yaw + steer_x * 2.1 * dt).rem_euclid(TAU);
                 self.player.pitch = (self.player.pitch - steer_y * 1.45 * dt).clamp(-1.47, 1.47);
             }
-            let shift = resolve_shift(pointer::physical_shift_down(), self.modifiers);
+            let shift = resolve_shift(
+                if self.ime_focused {
+                    pointer::physical_shift_down()
+                } else {
+                    None
+                },
+                self.modifiers,
+            );
             let input = MoveInput {
                 forward: self.held_char('w') as i32 as f32 - self.held_char('s') as i32 as f32,
                 strafe: self.held_char('d') as i32 as f32 - self.held_char('a') as i32 as f32,
@@ -2787,7 +2793,7 @@ impl App {
             self.auto_save_clock += dt;
             if self.auto_save_clock >= AUTOSAVE_INTERVAL {
                 self.auto_save_clock = 0.0;
-                if self.dirty && !self.no_save {
+                if !self.no_save {
                     let _ = self.request_save_async(false);
                 }
             }
@@ -2803,7 +2809,6 @@ impl App {
             self.toast = None;
         }
         self.sync_pointer_mode();
-        self.sync_ime_mode();
     }
 
     fn render_scene_frame(&mut self, px_w: usize, px_h: usize, pixel_aspect: f32) {

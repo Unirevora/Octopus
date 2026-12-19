@@ -24,9 +24,16 @@ jobs:
       - name: Format
         run: cargo fmt --check
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --release
+        run: cargo test --release --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Artifact tools tests
+        run: python -m unittest discover -s tools -p test_artifacts.py
+      - name: Validate local Windows packaging
+        run: python tools/artifacts.py package
 
   linux-check:
     runs-on: ubuntu-latest
@@ -37,6 +44,6 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Check
-        run: cargo check --all-targets
+        run: cargo check --locked --all-targets
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings

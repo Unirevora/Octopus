@@ -164,6 +164,13 @@ fn material_of(block_id: u8) -> Material {
         | GREEN_STAINED_GLASS
         | RED_STAINED_GLASS
         | BLACK_STAINED_GLASS => Material::Glass,
+        JUNGLE_PLANKS..=MANGROVE_LOG => Material::Wood,
+        MUD | PACKED_MUD => Material::Earth,
+        SHROOMLIGHT | OCHRE_FROGLIGHT => Material::Glass,
+        STRIPPED_OAK_LOG..=STRIPPED_WARPED_STEM | CHISELED_BOOKSHELF => Material::Wood,
+        HAY_BLOCK | DRIED_KELP_BLOCK => Material::Leaf,
+        VERDANT_FROGLIGHT | PEARLESCENT_FROGLIGHT => Material::Glass,
+        EXPANSION_START..=LAST_BLOCK_ID => Material::Stone,
         id if is_environment_plant(id) => Material::Leaf,
         _ => Material::Earth,
     }

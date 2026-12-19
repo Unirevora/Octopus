@@ -107,7 +107,7 @@ fn draw_line_blended(
     y1: f32,
     color: [u8; 3],
     alpha: f32,
-    underlay: bool,
+    outline: [u8; 3],
 ) {
     let dx = x1 - x0;
     let dy = y1 - y0;
@@ -121,12 +121,10 @@ fn draw_line_blended(
             continue;
         }
         last = (x, y);
-        if underlay {
-            blend_pixel(pixels, width, height, x - 1, y, [4, 9, 16], 0.30);
-            blend_pixel(pixels, width, height, x + 1, y, [4, 9, 16], 0.30);
-            blend_pixel(pixels, width, height, x, y - 1, [4, 9, 16], 0.30);
-            blend_pixel(pixels, width, height, x, y + 1, [4, 9, 16], 0.30);
-        }
+        blend_pixel(pixels, width, height, x - 1, y, outline, 0.30);
+        blend_pixel(pixels, width, height, x + 1, y, outline, 0.30);
+        blend_pixel(pixels, width, height, x, y - 1, outline, 0.30);
+        blend_pixel(pixels, width, height, x, y + 1, outline, 0.30);
         blend_pixel(pixels, width, height, x, y, color, alpha);
     }
 }
@@ -186,15 +184,39 @@ pub fn draw_selection_outline(
         (2, 6),
         (3, 7),
     ];
-    let (color, _) = sight_colors(pixels, width, height);
+    // A convex opaque block hides its own back edges. Corner bits encode
+    // max-X / max-Y / max-Z; an edge belongs to the faces its corners share.
+    // Glass, ice and perforated leaves retain the see-through wireframe.
+    let visible_faces = if LIGHT_CLASSES[hit.block as usize] == LIGHT_OPAQUE {
+        let eye = basis.origin - center;
+        [eye.x, eye.y, eye.z]
+            .into_iter()
+            .enumerate()
+            .fold(0u8, |mask, (axis, d)| {
+                if d.abs() >= 0.5 {
+                    mask | (1 << (axis * 2 + usize::from(d > 0.0)))
+                } else {
+                    mask
+                }
+            })
+    } else {
+        0x3f
+    };
+    let corner_faces = |i: usize| -> u8 {
+        (1 << (i & 1)) | (1 << (2 + ((i >> 1) & 1))) | (1 << (4 + ((i >> 2) & 1)))
+    };
+    let (color, outline) = sight_colors(pixels, width, height);
     let alpha = 0.82 + 0.10 * (time * 4.0).sin();
     for (ia, ib) in edges {
+        if corner_faces(ia) & corner_faces(ib) & visible_faces == 0 {
+            continue;
+        }
         let a = basis.to_camera_space(corners[ia]);
         let b = basis.to_camera_space(corners[ib]);
         if let Some((a, b)) = clip_near(a, b, 0.06) {
             let (x0, y0) = basis.camera_to_screen(a);
             let (x1, y1) = basis.camera_to_screen(b);
-            draw_line_blended(pixels, width, height, x0, y0, x1, y1, color, alpha, true);
+            draw_line_blended(pixels, width, height, x0, y0, x1, y1, color, alpha, outline);
         }
     }
 }
@@ -285,4 +307,38 @@ pub fn export_ppm(
     }
     writer.write_all(&bytes)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::*;
+
+    #[test]
+    fn opaque_cube_hides_its_back_edges_but_glass_preserves_them() {
+        let (w, h) = (160, 100);
+        let basis = Camera::new(Vec3::new(0.5, 0.5, 3.0), 0.0, 0.0).basis(w, h, 1.0);
+        let background = [100, 112, 120];
+        for (block, rear_visible) in [(STONE, false), (GLASS, true)] {
+            let hit = RayHit {
+                x: 0,
+                y: 0,
+                z: 0,
+                block,
+                normal: Vec3::new(0.0, 0.0, 1.0),
+                dist: 2.0,
+            };
+            let mut frame = vec![background; w * h];
+            draw_selection_outline(&mut frame, w, h, &basis, &hit, 0.0);
+            let ink_at = |z| {
+                let (x, y, _) = basis.project(Vec3::new(-0.006, 0.5, z)).unwrap();
+                frame[y.round() as usize * w + x.round() as usize] != background
+            };
+            assert!(ink_at(1.006), "the front silhouette disappeared");
+            assert_eq!(
+                ink_at(-0.006),
+                rear_visible,
+                "wrong far-edge visibility for {block}"
+            );
+        }
+    }
 }

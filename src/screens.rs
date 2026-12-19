@@ -23,8 +23,9 @@ pub const C_GOLD: Rgb = [255, 213, 143];
 pub const C_MINT: Rgb = [148, 231, 183];
 pub const C_SLOT_TOP: Rgb = [11, 25, 40];
 pub const C_SLOT_BOTTOM: Rgb = [7, 18, 30];
-pub const C_RULE: Rgb = [28, 49, 68];
+pub const C_RULE: Rgb = [36, 59, 76];
 pub const C_PANEL_HI: Rgb = [13, 31, 48];
+pub const C_FOCUS: Rgb = [25, 51, 63];
 
 pub const MIN_COLS: usize = 80;
 pub const MIN_ROWS: usize = 24;
@@ -121,7 +122,7 @@ pub fn draw_panel_shell(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
     canvas.shade_rect_pixels(x + 2, y + 1, w, h, 0.35, C_INK, 0.30);
     canvas.fill_rect(x, y, w, h, C_PANEL);
     canvas.fill_rect(x, y, w, 1, C_PANEL_TOP);
-    canvas.fill_rect(x + 2, y, 3, 1, C_CORAL);
+    draw_rule(canvas, x + 2, y, 3, Style::fg(C_CORAL));
     canvas.set_cell(x, y, '╭', Style::fg(C_RULE).with_bg(C_PANEL_TOP));
     canvas.set_cell(x + w - 1, y, '╮', Style::fg(C_RULE).with_bg(C_PANEL_TOP));
     for row in (y + 1)..(y + h - 1) {
@@ -131,6 +132,11 @@ pub fn draw_panel_shell(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
     draw_rule(canvas, x + 1, y + h - 1, w - 2, Style::fg(C_RULE));
     canvas.set_cell(x, y + h - 1, '╰', Style::fg(C_RULE));
     canvas.set_cell(x + w - 1, y + h - 1, '╯', Style::fg(C_RULE));
+}
+
+pub fn draw_focus_row(canvas: &mut Canvas, x: i32, y: i32, w: i32) {
+    canvas.fill_rect(x, y, w, 1, C_FOCUS);
+    canvas.set_cell(x + 1, y, '▸', Style::fg_bold(C_CORAL));
 }
 
 fn draw_hud_label(canvas: &mut Canvas, center_x: i32, y: i32, spans: &[(&str, Style)]) {
@@ -1159,14 +1165,26 @@ pub fn draw_title(canvas: &mut Canvas, model: &TitleModel) {
     let pill_x = layout.pill_x;
     for (i, item) in items.iter().enumerate() {
         let y = menu_start + i as i32 * step;
-        if i == model.selection {
-            canvas.fill_rect(pill_x, y, pill_w, 1, C_CREAM);
-            let selected_text = format!("▸  {item}  ◂");
-            canvas.put_centered(y, &selected_text, Style::fg_bold(C_INK).with_bg(C_CREAM));
+        let style = if i == model.selection {
+            draw_focus_row(canvas, pill_x, y, pill_w);
+            Style::fg_bold(C_CREAM)
         } else {
-            canvas.put_centered(y, item, Style::fg([196, 212, 222]));
-        }
+            Style::fg(C_MUTED)
+        };
+        canvas.put_centered(y, item, style);
     }
+
+    draw_hud_label(
+        canvas,
+        cx,
+        footer_y,
+        &[
+            ("↑↓", Style::fg_bold(C_CREAM)),
+            (" 选择  ·  ", Style::fg(C_MUTED)),
+            ("Enter", Style::fg_bold(C_CREAM)),
+            (" 确认", Style::fg(C_MUTED)),
+        ],
+    );
 
     if w >= 106 && h >= 30 {
         let mascot_x = (cx - 50).max(4);
@@ -1558,17 +1576,13 @@ pub fn draw_pause(canvas: &mut Canvas, model: &PauseModel) {
         let pill_w = rect.w;
         let pill_x = rect.x;
         let y = rect.y;
-        if i == model.selection {
-            canvas.fill_rect(pill_x, y, pill_w, 1, C_CREAM);
-            canvas.put_text(
-                pill_x + 3,
-                y,
-                &format!("▸  {item}"),
-                Style::fg_bold(C_INK).with_bg(C_CREAM),
-            );
+        let style = if i == model.selection {
+            draw_focus_row(canvas, pill_x, y, pill_w);
+            Style::fg_bold(C_CREAM)
         } else {
-            canvas.put_text(pill_x + 6, y, item, Style::fg([213, 224, 229]));
-        }
+            Style::fg(C_MUTED)
+        };
+        canvas.put_text(pill_x + 6, y, item, style);
     }
 
     let stats = format!(
@@ -1630,16 +1644,13 @@ pub fn draw_confirm_new(canvas: &mut Canvas, model: &ConfirmModel) {
         let pill_w = rect.w;
         let pill_x = rect.x;
         let y = rect.y;
-        if i == model.selection {
-            canvas.fill_rect(pill_x, y, pill_w, 1, C_CREAM);
-            canvas.put_centered(
-                y,
-                &format!("▸  {item}  ◂"),
-                Style::fg_bold(C_INK).with_bg(C_CREAM),
-            );
+        let style = if i == model.selection {
+            draw_focus_row(canvas, pill_x, y, pill_w);
+            Style::fg_bold(C_CREAM)
         } else {
-            canvas.put_centered(y, item, Style::fg(C_MUTED));
-        }
+            Style::fg(C_MUTED)
+        };
+        canvas.put_centered(y, item, style);
     }
 }
 
@@ -1687,16 +1698,16 @@ pub fn draw_help(canvas: &mut Canvas, return_label: &str) {
         canvas.put_text(key_col, y, keys, Style::fg_bold(C_GOLD));
     }
     let footer_rect = help_footer_rect(canvas.width, canvas.height, return_label);
-    let footer_text = format!("Esc  {return_label}");
-    let footer_y = footer_rect.y;
-    let fx = footer_rect.x;
-    let fw = footer_rect.w;
-    canvas.fill_rect(fx, footer_y, fw, 1, C_CREAM);
-    canvas.put_text(
-        fx + 3,
-        footer_y,
-        &footer_text,
-        Style::fg_bold(C_INK).with_bg(C_CREAM),
+    canvas.fill_rect(footer_rect.x, footer_rect.y, footer_rect.w, 1, C_FOCUS);
+    draw_spans(
+        canvas,
+        footer_rect.x + 3,
+        footer_rect.y,
+        &[
+            ("Esc", Style::fg_bold(C_GOLD)),
+            ("  ", Style::fg(C_MUTED)),
+            (return_label, Style::fg_bold(C_CREAM)),
+        ],
     );
 }
 

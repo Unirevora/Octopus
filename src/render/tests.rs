@@ -481,7 +481,10 @@ fn optimized_light_visibility_matches_reference_dda() {
     let mut grids = WorldGrids::new();
     sync_test_grids(&mut grids, &world);
     let mut rng = Rng::new(91);
-    for _ in 0..400 {
+    for i in 0..6000 {
+        if i % 1500 == 0 {
+            grids.prepare_shadows([0, 4, 16, 64][i / 1500]);
+        }
         let origin = Vec3::new(
             28.0 + rng.next_f32() * 40.0,
             14.0 + rng.next_f32() * 18.0,
@@ -585,8 +588,10 @@ fn incremental_world_grid_updates_match_a_full_rebuild() {
     assert_eq!(grids.column_tops[201 | (260 << Z_STRIDE_SHIFT)], 31);
     assert_eq!(grids.column_tops[203 | (260 << Z_STRIDE_SHIFT)], 0);
 
+    grids.prepare_shadows(16);
     world.set(200, 52, 260, STONE);
     grids.sync_parallel(&world, &pool);
+    assert_eq!(grids.shadow_rise, 0);
     assert_eq!(grids.column_tops[200 | (260 << Z_STRIDE_SHIFT)], 53);
     world.set(200, 52, 260, AIR);
     world.set(201, 30, 260, AIR);
@@ -595,6 +600,9 @@ fn incremental_world_grid_updates_match_a_full_rebuild() {
     let mut rebuilt = WorldGrids::new();
     rebuilt.sync_parallel(&world, &pool);
     assert_eq!(grids.solid_bits, rebuilt.solid_bits);
+    assert_eq!(grids.occupied_tops, rebuilt.occupied_tops);
+    grids.prepare_visible_top(Vec3::new(201.0, 0.0, 260.0), 96.0);
+    assert_eq!(grids.visible_top, 45); // glass is visible despite casting no shadow
     assert_eq!(grids.light_classes, rebuilt.light_classes);
     assert_eq!(grids.column_tops, rebuilt.column_tops);
     assert_eq!(grids.tile_tops, rebuilt.tile_tops);
@@ -645,4 +653,60 @@ fn ao_cache_keys_preserve_full_world_cell_bits_and_generation() {
     }
     assert_eq!(caches.generation, 1);
     assert_eq!(table.get(key), Some(0xa5));
+}
+
+#[test]
+fn skyline_culling_matches_full_walk_in_all_quadrants() {
+    let mut world = blank_world(32);
+    let mut grids = WorldGrids::new();
+    let pool = test_pool();
+    let sky = SkyState::new(16.8);
+    let clouds = Perlin::new(32);
+    let mut caches = RayCaches::new();
+    caches.begin_frame();
+    let origin = Vec3::new(64.0, 32.5, 64.0);
+    for (dx, dz, block) in [
+        (1, 1, GLASS),
+        (-1, 1, LEAVES),
+        (1, -1, STONE),
+        (-1, -1, WATER),
+    ] {
+        for i in 4..24 {
+            world.set(64 + dx * i, 32 + i / 2, 64 + dz * i, block);
+        }
+    }
+    grids.sync_parallel(&world, &pool);
+    let sample = |grids: &WorldGrids| {
+        let env = TraceEnv {
+            world: &world,
+            grids,
+            sky: &sky,
+            clouds: &clouds,
+            caches: &caches,
+            time: 0.2,
+            camera_underwater: false,
+            reflection_distance: DEFAULT_REFLECT_MAX_DIST,
+            texels_per_unit: 0.06,
+            light_samples: light_disc(sky.key_dir, 0.0).map(LightRay::new),
+            sun_ray: LightRay::new(sky.sun_dir),
+            key_ray: LightRay::new(sky.key_dir),
+        };
+        let mut colors = Vec::new();
+        for x in -8..=8 {
+            for z in -8..=8 {
+                for y in [0.01, 1.0, 3.99, 4.0, 4.01, 8.0, 16.0] {
+                    let dir = Vec3::new(x as f32, y, z as f32).normalized();
+                    let c = trace_ray(&env, origin, dir, 54.0, 0);
+                    colors.push([c.x.to_bits(), c.y.to_bits(), c.z.to_bits()]);
+                }
+            }
+        }
+        colors
+    };
+    let reference = sample(&grids);
+    grids.prepare_visible_top(origin, 54.0);
+    grids.prepare_shadows(12);
+    for (index, (a, b)) in reference.iter().zip(sample(&grids)).enumerate() {
+        assert_eq!(*a, b, "ray {index}");
+    }
 }
