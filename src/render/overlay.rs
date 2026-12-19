@@ -155,20 +155,46 @@ pub fn draw_selection_outline(
     hit: &RayHit,
     time: f32,
 ) {
-    if is_environment_plant(hit.block) {
-        return;
-    }
-    let center = Vec3::new(hit.x as f32 + 0.5, hit.y as f32 + 0.5, hit.z as f32 + 0.5);
-    let half = 0.5 + 0.006;
+    let plant = is_environment_plant(hit.block);
+    let (min, max) = if plant {
+        // Crossed-plane plants have no collision volume. Keep their selection
+        // box compact and rooted to the soil instead of drawing a full cube.
+        (
+            Vec3::new(
+                hit.x as f32 + 0.22,
+                hit.y as f32 + 0.02,
+                hit.z as f32 + 0.22,
+            ),
+            Vec3::new(
+                hit.x as f32 + 0.78,
+                hit.y as f32 + 0.92,
+                hit.z as f32 + 0.78,
+            ),
+        )
+    } else {
+        (
+            Vec3::new(
+                hit.x as f32 - 0.006,
+                hit.y as f32 - 0.006,
+                hit.z as f32 - 0.006,
+            ),
+            Vec3::new(
+                hit.x as f32 + 1.006,
+                hit.y as f32 + 1.006,
+                hit.z as f32 + 1.006,
+            ),
+        )
+    };
+    let center = (min + max) * 0.5;
     let corners: [Vec3; 8] = [
-        center + Vec3::new(-half, -half, -half),
-        center + Vec3::new(half, -half, -half),
-        center + Vec3::new(-half, half, -half),
-        center + Vec3::new(half, half, -half),
-        center + Vec3::new(-half, -half, half),
-        center + Vec3::new(half, -half, half),
-        center + Vec3::new(-half, half, half),
-        center + Vec3::new(half, half, half),
+        Vec3::new(min.x, min.y, min.z),
+        Vec3::new(max.x, min.y, min.z),
+        Vec3::new(min.x, max.y, min.z),
+        Vec3::new(max.x, max.y, min.z),
+        Vec3::new(min.x, min.y, max.z),
+        Vec3::new(max.x, min.y, max.z),
+        Vec3::new(min.x, max.y, max.z),
+        Vec3::new(max.x, max.y, max.z),
     ];
     let edges = [
         (0, 1),

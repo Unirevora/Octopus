@@ -5,9 +5,7 @@ use crate::math::{hash2_i, hash3_i, hash_u32, hash_unit, smoothstep};
 use crate::parallel::WorkerPool;
 
 use super::biome::*;
-use super::column::{
-    classify_column, fill_column, is_dry, Column, KIND_GRASS, KIND_SAND, KIND_SNOW,
-};
+use super::column::{classify_column, fill_column, Column, KIND_GRASS, KIND_SAND, KIND_SNOW};
 use super::flora::*;
 use super::hydrology::{build_rain_shadow, erode_heights, rain_shadow_at};
 use super::rivers::{build_river_network, RIVER_CHANNEL};
@@ -35,20 +33,6 @@ fn tree_density(biome: u8) -> f32 {
         BIOME_SAVANNA => 0.14,
         BIOME_MEADOWS => 0.058,
         BIOME_HIGHLANDS => 0.055,
-        _ => 0.0,
-    }
-}
-
-fn plant_density(biome: u8) -> f32 {
-    match biome {
-        BIOME_MEADOWS => 0.58,
-        BIOME_FOREST => 0.42,
-        BIOME_JUNGLE => 0.54,
-        BIOME_SWAMP => 0.46,
-        BIOME_TAIGA => 0.28,
-        BIOME_SAVANNA => 0.25,
-        BIOME_HIGHLANDS => 0.07,
-        BIOME_DESERT => 0.07,
         _ => 0.0,
     }
 }
@@ -126,8 +110,8 @@ impl World {
                         columns.add(at).write(Column {
                             height,
                             kind: KIND_GRASS,
-                            temp: sample.temp,
-                            humid: sample.humid,
+                            temp: sample.temperature_at(height as f32),
+                            humid: sample.humidity_at(height as f32),
                             river: 0.0,
                             water_level: 0,
                             surface: GRASS,
@@ -159,10 +143,11 @@ impl World {
                     let carved_height = heights_ref[at];
                     let shadow = rain_shadow_at(rain_shadow_ref, x, z);
                     let sample = TerrainSample {
-                        height: carved_height as f32,
-                        temp: (raw.temp + shadow * 0.045).clamp(-1.0, 0.9),
-                        humid: (raw.humid - shadow * 0.14).clamp(-1.0, 1.0),
-                    };
+                        height: raw.height as f32,
+                        temp: raw.temp,
+                        humid: raw.humid,
+                    }
+                    .with_terrain_context(carved_height as f32, shadow);
                     let column = classify_column(
                         noises_ref,
                         x,
@@ -222,8 +207,8 @@ impl World {
         self.place_trees(cols, &noises, seed32);
         self.place_fallen_trunks(cols, seed32);
         self.place_cacti(cols, seed32);
-        self.place_ground_cover(cols, &noises, seed32);
         self.place_boulders(cols, seed32);
+        self.place_ground_cover(cols, &noises, seed32);
     }
 
     fn place_trees(&mut self, cols: &[Column], noises: &NoiseSet, seed32: u32) {
@@ -488,56 +473,7 @@ impl World {
     }
 
     fn place_ground_cover(&mut self, cols: &[Column], noises: &NoiseSet, seed32: u32) {
-        // Dense ground cover: flowers, ferns, grasses and woodland mushrooms.
-        const PLANT_STEP: i32 = 4;
-        let plant_grid_z = (WORLD_Z as i32) / PLANT_STEP;
-        let plant_grid_x = (WORLD_X as i32) / PLANT_STEP;
-        for gz in 0..plant_grid_z {
-            for gx in 0..plant_grid_x {
-                let h = hash2_i(gx, gz, seed32 ^ 0x91a7);
-                let x = 2 + gx * PLANT_STEP + (h & 3) as i32;
-                let z = 2 + gz * PLANT_STEP + ((h >> 8) & 3) as i32;
-                if x >= WORLD_X as i32 - 2 || z >= WORLD_Z as i32 - 2 {
-                    continue;
-                }
-                let col = cols[z as usize * WORLD_X + x as usize];
-                if col.height <= SEA_LEVEL + 1
-                    || col.height >= WORLD_Y as i32 - 2
-                    || col.river >= 0.52
-                {
-                    continue;
-                }
-                let biome = column_biome(&col);
-                let on_dry_ground =
-                    col.kind == KIND_SAND && matches!(biome, BIOME_DESERT | BIOME_SAVANNA);
-                if col.kind != KIND_GRASS && !on_dry_ground {
-                    continue;
-                }
-                let density = plant_density(biome);
-                let plant_cluster = (noises
-                    .forest
-                    .noise2(x as f32 * 0.045 + 31.0, z as f32 * 0.045 - 17.0)
-                    * 0.5
-                    + 0.5)
-                    .clamp(0.0, 1.0);
-                let gate = smoothstep(0.18, 0.72, plant_cluster);
-                if density <= 0.0
-                    || hash_unit(hash_u32(h ^ 0x7a27_5eed)) > density * (0.42 + 0.68 * gate)
-                {
-                    continue;
-                }
-                let base_y = col.height + 1;
-                if blocks_get(&self.blocks, x, base_y, z) != AIR {
-                    continue;
-                }
-                let roll =
-                    (plant_cluster * 0.72 + hash_unit(hash_u32(h ^ 0x48e0_6e55)) * 0.28).min(0.999);
-                let plant = select_plant(biome, roll);
-                if plant != AIR {
-                    blocks_set(&mut self.blocks, x, base_y, z, plant);
-                }
-            }
-        }
+        plant_ground_cover(&mut self.blocks, cols, noises, seed32);
     }
 
     fn place_boulders(&mut self, cols: &[Column], seed32: u32) {
@@ -599,3 +535,7 @@ impl World {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "flora/cover_tests.rs"]
+mod cover_tests;

@@ -64,7 +64,7 @@ fn plant_crossed_planes_hit_in_ray_order_with_local_uvs() {
 }
 
 #[test]
-fn plant_selection_does_not_draw_a_cube_outline() {
+fn plant_selection_draws_a_compact_non_collision_outline() {
     let camera = Camera::new(Vec3::new(0.5, 0.5, 3.0), 0.0, 0.0);
     let basis = camera.basis(96, 64, 1.0);
     let mut frame = vec![[24, 36, 48]; 96 * 64];
@@ -78,14 +78,31 @@ fn plant_selection_does_not_draw_a_cube_outline() {
         dist: 2.5,
     };
     draw_selection_outline(&mut frame, 96, 64, &basis, &plant_hit, 0.0);
-    assert_eq!(frame, before);
+    let plant_pixels = frame
+        .iter()
+        .zip(&before)
+        .filter(|(actual, original)| actual != original)
+        .count();
+    assert!(
+        plant_pixels > 0,
+        "a selectable plant needs a visible outline"
+    );
 
     let stone_hit = RayHit {
         block: STONE,
         ..plant_hit
     };
-    draw_selection_outline(&mut frame, 96, 64, &basis, &stone_hit, 0.0);
-    assert_ne!(frame, before);
+    let mut stone_frame = before.clone();
+    draw_selection_outline(&mut stone_frame, 96, 64, &basis, &stone_hit, 0.0);
+    let stone_pixels = stone_frame
+        .iter()
+        .zip(&before)
+        .filter(|(actual, original)| actual != original)
+        .count();
+    assert!(
+        stone_pixels > plant_pixels,
+        "plant bounds should be smaller than a full cube"
+    );
 }
 
 #[test]

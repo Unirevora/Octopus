@@ -39,6 +39,23 @@ class ArtifactTests(unittest.TestCase):
                 artifacts.write_windows_package(root / "output", bytes(binary), "1.2.3", font_dir)
             self.assertEqual((out / "OCTOPUS.exe").read_bytes(), b"modified file")
 
+    def test_embedded_minecraft_binary_cannot_be_packaged_even_if_renamed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            fonts = root / "fonts"
+            fonts.mkdir()
+            (fonts / "NOTICE.txt").write_bytes(b"notice")
+            (fonts / "OFL.txt").write_bytes(b"license")
+            binary = bytearray(132)
+            binary[:2] = b"MZ"
+            struct.pack_into("<I", binary, 0x3C, 0x70)
+            binary[0x70:0x74] = b"PE\0\0"
+            struct.pack_into("<H", binary, 0x74, 0x8664)
+            binary.extend(b"OCTOPUS_PRIVATE_MINECRAFT_TEXTURES_V1\0")
+            with self.assertRaisesRegex(ValueError, "private"):
+                artifacts.write_windows_package(root / "output", bytes(binary), "1.2.3", fonts)
+            self.assertFalse((root / "output").exists())
+
     def test_invalid_executable_is_not_packaged_as_windows(self):
         with self.assertRaisesRegex(ValueError, "Windows PE"):
             artifacts.windows_architecture(b"not an executable")

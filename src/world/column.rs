@@ -1,3 +1,5 @@
+mod sediment;
+
 use crate::block::*;
 use crate::math::{hash3_i, hash_unit};
 
@@ -20,72 +22,6 @@ pub(super) struct Column {
     pub(super) river: f32,
     pub(super) water_level: i32,
     pub(super) surface: u8,
-}
-
-#[inline]
-pub(super) fn is_cold(temp: f32, height: f32) -> bool {
-    temp < -0.38 || height >= 72.0 + temp * 18.0
-}
-
-#[inline]
-pub(super) fn is_freezing(temp: f32, height: f32) -> bool {
-    temp < -0.28 || height >= 76.0 + temp * 16.0
-}
-
-#[inline]
-pub(super) fn is_dry(temp: f32, humid: f32, height: f32) -> bool {
-    temp > 0.12 && humid < -0.08 && height < 68.0
-}
-
-pub(super) fn climate_biome(
-    height: f32,
-    temp: f32,
-    humid: f32,
-    river: f32,
-    cold: bool,
-    dry: bool,
-) -> u8 {
-    if river > 0.55 {
-        return BIOME_RIVER;
-    }
-    if height < SEA_LEVEL as f32 {
-        return BIOME_OCEAN;
-    }
-    if height <= (SEA_LEVEL + 2) as f32 {
-        if dry {
-            return BIOME_DESERT;
-        }
-        if !cold && temp > -0.05 && temp < 0.22 && humid > 0.16 {
-            return BIOME_SWAMP;
-        }
-        return if cold { BIOME_SNOWLANDS } else { BIOME_BEACH };
-    }
-    if height >= 72.0 {
-        return BIOME_HIGHLANDS;
-    }
-    if cold {
-        return BIOME_SNOWLANDS;
-    }
-    if temp < -0.17 {
-        return BIOME_TAIGA;
-    }
-    if temp > 0.18 && humid < -0.04 {
-        return BIOME_DESERT;
-    }
-    if temp > 0.08 && humid < 0.05 {
-        return BIOME_SAVANNA;
-    }
-    if temp > 0.14 && humid >= 0.09 && height < 56.0 {
-        return BIOME_JUNGLE;
-    }
-    if temp > -0.02 && temp < 0.26 && humid > 0.12 && height < 44.0 {
-        return BIOME_SWAMP;
-    }
-    if humid > 0.06 {
-        BIOME_FOREST
-    } else {
-        BIOME_MEADOWS
-    }
 }
 
 pub(super) fn ore_veins(seed32: u32, x: usize, y: i32, z: usize) -> [f32; 6] {
@@ -148,31 +84,65 @@ pub(super) fn classify_column(
 ) -> Column {
     let height = raw_height.clamp(4, WORLD_Y as i32 - 26);
     let mut max_drop = 0;
+    let mut downstep = 0;
     for (ox, oz) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
         let nx = x as i32 + ox;
         let nz = z as i32 + oz;
         if nx >= 0 && nx < WORLD_X as i32 && nz >= 0 && nz < WORLD_Z as i32 {
-            max_drop = max_drop.max((height - heights[nz as usize * WORLD_X + nx as usize]).abs());
+            let change = height - heights[nz as usize * WORLD_X + nx as usize];
+            max_drop = max_drop.max(change.abs());
+            downstep = downstep.max(change);
         }
     }
-    let steep = max_drop >= 4;
-    let cold = is_cold(sample.temp, height as f32);
+    let water = waterline(height, water_level);
+    if water > height {
+        let surface = sediment::bed_surface(
+            noises,
+            &sediment::BedSite {
+                x,
+                z,
+                depth: water - height,
+                downstep,
+                river,
+                marine: water <= SEA_LEVEL,
+                arid: sample.temp > 0.22 && sample.humid < -0.15,
+            },
+        );
+        return Column {
+            height,
+            kind: if surface == STONE {
+                KIND_STONE
+            } else {
+                KIND_SAND
+            },
+            temp: sample.temp,
+            humid: sample.humid,
+            river,
+            water_level,
+            surface,
+        };
+    }
+    // Expose rock on a sustained hillside as well as on near-vertical steps.
+    // The six-block span suppresses single-voxel rounding noise in the slope.
+    let steep = max_drop >= 4
+        || (height > SEA_LEVEL + 2 && {
+            const RADIUS: usize = 3;
+            let west = heights[z * WORLD_X + x.saturating_sub(RADIUS)];
+            let east = heights[z * WORLD_X + (x + RADIUS).min(WORLD_X - 1)];
+            let north = heights[z.saturating_sub(RADIUS) * WORLD_X + x];
+            let south = heights[(z + RADIUS).min(WORLD_Z - 1) * WORLD_X + x];
+            let dx = east - west;
+            let dz = south - north;
+            dx * dx + dz * dz >= 25
+        });
+    let cold = is_cold(sample.temp);
     let dry = is_dry(sample.temp, sample.humid, height as f32);
-    let biome = climate_biome(height as f32, sample.temp, sample.humid, river, cold, dry);
+    let biome = climate_biome(height as f32, sample.temp, sample.humid, river);
     let patch = noises
         .strata
         .noise2(x as f32 * 0.031 + 4.2, z as f32 * 0.031 - 7.7);
-    let river_channel = river >= RIVER_CHANNEL && water_level > height;
     let alluvial = river > 0.24 && river < RIVER_CHANNEL && height <= SEA_LEVEL + 7;
-    let (kind, surface) = if river_channel {
-        if cold || height >= 58 {
-            (KIND_STONE, STONE)
-        } else if patch > 0.12 {
-            (KIND_SAND, GRAVEL)
-        } else {
-            (KIND_SAND, SAND)
-        }
-    } else if height <= SEA_LEVEL + 2 {
+    let (kind, surface) = if height <= SEA_LEVEL + 2 {
         if cold {
             (KIND_SNOW, SNOW)
         } else {
@@ -245,6 +215,17 @@ pub(super) fn layered_block(y: i32, red: bool, seed32: u32) -> u8 {
     }
 }
 
+fn waterline(height: i32, explicit: i32) -> i32 {
+    // The same surface for bed classification and block placement. A low
+    // inland basin can spill above sea level, while ordinary sea-level
+    // dry shore has no water without an explicit channel.
+    if height < SEA_LEVEL {
+        SEA_LEVEL.max(explicit)
+    } else {
+        explicit
+    }
+}
+
 pub(super) fn fill_column(
     blocks: *mut u8,
     noises: &NoiseSet,
@@ -254,10 +235,16 @@ pub(super) fn fill_column(
     col: &Column,
 ) {
     let height = col.height;
-    let dry = is_dry(col.temp, col.humid, height as f32);
+    let water_level = waterline(height, col.water_level);
+    let submerged = water_level > height;
+    let dry = !submerged && is_dry(col.temp, col.humid, height as f32);
     let red = col.surface == RED_SAND;
     let layered = dry && height > SEA_LEVEL + 2;
-    let shore_patch = shore_patch(noises, x, z, height);
+    let shore_patch = if submerged {
+        SAND
+    } else {
+        shore_patch(noises, x, z, height)
+    };
     let base = x | (z << Z_STRIDE_SHIFT);
     let put = |y: usize, id: u8| unsafe {
         *blocks.add(base | (y << Y_STRIDE_SHIFT)) = id;
@@ -270,6 +257,7 @@ pub(super) fn fill_column(
         z,
         layered,
         red,
+        submerged,
         shore_patch,
     };
     for y in 0..=height {
@@ -287,16 +275,11 @@ pub(super) fn fill_column(
         put(y as usize, id);
     }
 
-    let water_level = if height < SEA_LEVEL {
-        SEA_LEVEL
-    } else {
-        col.water_level
-    };
     if water_level > height {
         for y in (height + 1)..=water_level {
             put(y as usize, WATER);
         }
-        if is_freezing(col.temp, height as f32) {
+        if is_freezing(col.temp) {
             put(water_level as usize, ICE);
         }
     }
@@ -334,6 +317,7 @@ struct ColumnLayerSpec {
     z: usize,
     layered: bool,
     red: bool,
+    submerged: bool,
     shore_patch: u8,
 }
 
@@ -344,12 +328,15 @@ fn column_material(col: &Column, y: i32, height: i32, depth: i32, spec: &ColumnL
         z,
         layered,
         red,
+        submerged,
         shore_patch,
     } = *spec;
     let mut id = if y == 0
         || (y == 1 && hash_unit(hash3_i(x as i32, y, z as i32, seed32 ^ 0x51a7)) < 0.45)
     {
         BEDROCK
+    } else if submerged {
+        return sediment::bed_layer(col.surface, depth);
     } else {
         let strata = if layered && depth > 2 && depth <= 12 {
             Some(layered_block(y, red, seed32))
@@ -441,5 +428,132 @@ fn carve_column_caves(
         if worm || chamber {
             put(y as usize, AIR);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sustained_rocky_slopes_do_not_need_an_artificial_single_column_cliff() {
+        let (x, z, height) = (320, 640, 48);
+        let mut elevations = vec![height; WORLD_X * WORLD_Z];
+        for dz in -3i32..=3 {
+            for dx in -3i32..=3 {
+                elevations[(z as i32 + dz) as usize * WORLD_X + (x as i32 + dx) as usize] =
+                    height + (dx * 4).div_euclid(5);
+            }
+        }
+        let noises = NoiseSet::new(493);
+        let climate = TerrainSample {
+            height: height as f32,
+            temp: 0.12,
+            humid: 0.15,
+        };
+        let rocky = classify_column(&noises, x, z, height, climate, 0.0, 0, &elevations);
+        assert_eq!(rocky.surface, STONE);
+
+        let channel = classify_column(
+            &noises,
+            x,
+            z,
+            height,
+            climate,
+            RIVER_CHANNEL,
+            height + 1,
+            &elevations,
+        );
+        assert!(matches!(channel.surface, SAND | GRAVEL));
+
+        elevations.fill(height);
+        let gentle = classify_column(&noises, x, z, height, climate, 0.0, 0, &elevations);
+        assert_eq!(gentle.surface, GRASS);
+    }
+
+    #[test]
+    fn shallow_shelf_and_deep_sea_accumulate_different_sediment() {
+        let (x, z) = (471, 613);
+        let noises = NoiseSet::new(100);
+        let mut elevations = vec![SEA_LEVEL - 2; WORLD_X * WORLD_Z];
+        let shelf = classify_column(
+            &noises,
+            x,
+            z,
+            SEA_LEVEL - 2,
+            TerrainSample {
+                height: (SEA_LEVEL - 2) as f32,
+                temp: 0.2,
+                humid: 0.1,
+            },
+            0.0,
+            0,
+            &elevations,
+        );
+        elevations.fill(SEA_LEVEL - 12);
+        let abyss = classify_column(
+            &noises,
+            x,
+            z,
+            SEA_LEVEL - 12,
+            TerrainSample {
+                height: (SEA_LEVEL - 12) as f32,
+                temp: 0.2,
+                humid: 0.1,
+            },
+            0.0,
+            0,
+            &elevations,
+        );
+        assert!(matches!(shelf.surface, SAND | GRAVEL));
+        assert!(
+            matches!(abyss.surface, CLAY | MUD),
+            "quiet deep water should settle fines, not beach sand"
+        );
+    }
+
+    #[test]
+    fn fast_shallow_reach_is_coarser_than_a_quiet_cold_pool() {
+        let (x, z, height) = (471, 613, 40);
+        let noises = NoiseSet::new(100);
+        let mut elevations = vec![height; WORLD_X * WORLD_Z];
+        elevations[z * WORLD_X + x - 1] = height - 4;
+        let reach = classify_column(
+            &noises,
+            x,
+            z,
+            height,
+            TerrainSample {
+                height: height as f32,
+                temp: 0.15,
+                humid: 0.1,
+            },
+            0.97,
+            height + 1,
+            &elevations,
+        );
+        elevations.fill(height);
+        let pool = classify_column(
+            &noises,
+            x,
+            z,
+            height,
+            TerrainSample {
+                height: height as f32,
+                temp: -0.40,
+                humid: 0.1,
+            },
+            0.85,
+            height + 6,
+            &elevations,
+        );
+        assert!(
+            matches!(reach.surface, GRAVEL | STONE),
+            "a shallow steep reach can expose coarse bed material"
+        );
+        assert!(
+            matches!(pool.surface, CLAY | MUD),
+            "cold water still deposits fines in a quiescent basin"
+        );
     }
 }

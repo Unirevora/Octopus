@@ -69,6 +69,7 @@ struct Cli {
     threads: Option<usize>,
     glyphs: Option<GlyphMode>,
     texture_pack: Option<String>,
+    texture_info: bool,
     benchmark: Option<u32>,
     export: Option<PathBuf>,
     render_ansi: Option<PathBuf>,
@@ -97,6 +98,7 @@ impl Default for Cli {
             threads: None,
             glyphs: None,
             texture_pack: None,
+            texture_info: false,
             benchmark: None,
             export: None,
             render_ansi: None,
@@ -234,6 +236,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 let value = option_value(args, &mut i, inline_ref, name)?;
                 cli.texture_pack = Some(value);
             }
+            "--texture-info" => {
+                no_inline(name)?;
+                cli.texture_info = true;
+            }
             "--benchmark" => {
                 let count = if let Some(value) = inline_ref {
                     parse_u32(value, "--benchmark")?
@@ -308,6 +314,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         + usize::from(cli.render_ansi.is_some());
     if headless_count > 1 {
         return Err("--benchmark、--export、--render-ansi 不能同时使用".to_string());
+    }
+    if cli.texture_info && headless_count > 0 {
+        return Err("--texture-info 不能和渲染或基准测试同时使用".to_string());
     }
     if headless_count > 0 {
         let valid_views = [
@@ -426,6 +435,27 @@ fn configure_texture_pack(
     settings: &Settings,
 ) -> Result<Option<texture_pack::PackInfo>, String> {
     let default_dir = default_texturepacks_dir();
+    if let Some(mut builtin) = texture_pack::TexturePack::load_embedded()? {
+        // The private edition always opens on vanilla. An explicit CLI
+        // override is intentional; settings written by public editions are not.
+        if let Some(value) = cli.texture_pack.as_deref().map(str::trim).filter(|value| {
+            !value.is_empty()
+                && !pack_disabled(value)
+                && !value.eq_ignore_ascii_case("auto")
+                && !value.eq_ignore_ascii_case("embedded")
+        }) {
+            let other =
+                texture_pack::TexturePack::load(&resolve_pack_directory(value, &default_dir)?)?;
+            if other.info().bound_faces == 0 {
+                return Err("覆盖包没有可识别的贴图".to_string());
+            }
+            builtin.layer_external(other);
+        }
+        let info = builtin.info();
+        texture::install_pack(builtin)?;
+        return Ok(Some(info));
+    }
+
     let requested = cli
         .texture_pack
         .clone()
@@ -440,7 +470,11 @@ fn configure_texture_pack(
         });
     let explicit_value = match requested {
         Some(value) if pack_disabled(&value) => return Ok(None),
-        Some(value) => Some(value),
+        Some(value) if value.eq_ignore_ascii_case("embedded") => {
+            return Err("此公开构建没有内置 Minecraft 贴图".to_string())
+        }
+        Some(value) if !value.eq_ignore_ascii_case("auto") => Some(value),
+        Some(_) => None,
         None => None,
     };
     let (directory, explicit) = if let Some(value) = explicit_value {
@@ -776,7 +810,8 @@ fn print_usage() {
                          Unicode 16 八分格的字体；直接双击打包的 OCTOPUS.exe 会
                          自动安装并启用内嵌的 Cascadia Mono NF
   --texture-pack <DIR>   本地只读材质包（PNG；可含 assets/minecraft/textures/block）
-                         none 禁用；也可用环境变量 OCTOPUS_TEXTURE_PACK
+                         公开版可用 none；私用版不传参数即使用内置 Minecraft
+  --texture-info         显示贴图来源与覆盖情况（不加载或写入世界）
 
 无界面快照与基准:
   --render-ansi <PATH>   渲染一帧完整终端画面（原始 ANSI，可用 tools/ansi_to_png.py 转 PNG）
@@ -1856,7 +1891,12 @@ fn run() -> io::Result<()> {
         return Ok(());
     }
     if cli.version {
-        println!("octopus {VERSION}");
+        let label = if cfg!(octopus_private_minecraft) {
+            "octopus-private"
+        } else {
+            "octopus"
+        };
+        println!("{label} {VERSION}");
         return Ok(());
     }
     if cli.restore_terminal {
@@ -1886,15 +1926,43 @@ fn run() -> io::Result<()> {
             std::process::exit(2);
         }
     };
-    if let Some(info) = &pack_info {
-        eprintln!(
-            "材质包 {}（{}）：已加载 {} 张贴图，绑定 {} 个方块面，{} 项沿用内置材质",
-            info.name,
-            info.directory.display(),
-            info.loaded_textures,
-            info.bound_faces,
-            info.missing_faces
+    if cli.texture_info {
+        let expected_faces = (usize::from(crate::block::BLOCK_COUNT) - 1) * 6;
+        let info = pack_info.as_ref();
+        println!(
+            "{}",
+            serde_json::json!({
+                "source": match info {
+                    Some(pack) if pack.embedded_version.is_some() => "embedded-minecraft",
+                    Some(_) => "external-pack",
+                    None => "octopus-procedural",
+                },
+                "minecraft_version": info.and_then(|pack| pack.embedded_version.as_deref()),
+                "complete_blocks": info.map_or(0, |pack| pack.complete_blocks),
+                "bound_faces": info.map_or(0, |pack| pack.bound_faces),
+                "expected_faces": expected_faces,
+                "missing_faces": info.map_or(expected_faces, |pack| pack.missing_faces),
+                "external_faces": info.map_or(0, |pack| pack.external_faces),
+                "loaded_tiles": info.map_or(0, |pack| pack.loaded_textures),
+                "air_id": crate::block::AIR,
+                "empty_slot": crate::block::EMPTY_SLOT,
+                "warnings": info.map_or(0, |pack| pack.warnings.len()),
+            })
         );
+        return Ok(());
+    }
+    if let Some(info) = &pack_info {
+        if let Some(version) = &info.embedded_version {
+            eprintln!(
+                "内置 Minecraft Java {version}，已绑定 {} 种方块、{} 个面；外部包覆盖 {} 个面",
+                info.complete_blocks, info.bound_faces, info.external_faces
+            );
+        } else {
+            eprintln!(
+                "材质包 {}：已加载 {} 个材质，绑定 {} 个方块面，{} 项使用 Octopus 原材质",
+                info.name, info.loaded_textures, info.bound_faces, info.missing_faces
+            );
+        }
         for warning in &info.warnings {
             eprintln!("材质包提示：{warning}");
         }

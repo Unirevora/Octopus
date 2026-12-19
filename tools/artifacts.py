@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import struct
 import subprocess
@@ -15,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "target"
 FONTS = ROOT / "assets" / "fonts"
+PRIVATE_ATLAS_MARKER = b"OCTOPUS_PRIVATE_MINECRAFT_TEXTURES_V1\0"
 SCENES = {
     # (headless view, time, glyph mode)
     "play": ("play", "16.8", "octant"),
@@ -45,12 +47,15 @@ def project_output(*parts: str) -> Path:
 def build_executable() -> Path:
     # Cargo reports the actual binary, including the target triple when a
     # toolchain/config specifies one. Never guess from a glob of older builds.
+    child_env = os.environ.copy()
+    child_env.pop("OCTOPUS_PRIVATE_MINECRAFT_INPUT", None)
     result = subprocess.run(
         [
             "cargo", "build", "--locked", "--release", "--bin", "octopus",
             "--target-dir", str(project_output()), "--message-format=json-render-diagnostics",
         ],
         cwd=ROOT,
+        env=child_env,
         stdout=subprocess.PIPE,
         encoding="utf-8",
         check=True,
@@ -68,6 +73,8 @@ def build_executable() -> Path:
     executable = Path(binaries[0]).resolve(strict=True)
     if not executable.is_relative_to(TARGET.resolve()):
         raise RuntimeError("Cargo reported an executable outside the repository target")
+    if executable.is_relative_to(project_output("private").resolve()):
+        raise RuntimeError("Refusing to package a private build")
     return executable
 
 
@@ -89,6 +96,8 @@ def write_windows_package(output: Path, binary: bytes, version: str, fonts: Path
     """Write a content-addressed local snapshot; never overwrite a package."""
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)*", version):
         raise ValueError("Unexpected Octopus version")
+    if PRIVATE_ATLAS_MARKER in binary:
+        raise ValueError("A private Minecraft build cannot enter a distributable package")
     architecture = windows_architecture(binary)
     contents = {
         "OCTOPUS.exe": binary,

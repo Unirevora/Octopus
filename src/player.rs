@@ -367,14 +367,23 @@ pub fn place_block(world: &mut World, player: &Player, block: u8) -> PlaceOutcom
     let Some(hit) = target_block(world, player) else {
         return PlaceOutcome::Nothing;
     };
-    let x = hit.x + hit.normal.x.round() as i32;
-    let y = hit.y + hit.normal.y.round() as i32;
-    let z = hit.z + hit.normal.z.round() as i32;
+    // Crossed-plane vegetation has no collision face to place against. Treat
+    // it as a replaceable decoration so a solid block can be placed on the
+    // same soil cell instead of appearing beside an invisible full cube.
+    let (x, y, z) = if is_environment_plant(hit.block) {
+        (hit.x, hit.y, hit.z)
+    } else {
+        (
+            hit.x + hit.normal.x.round() as i32,
+            hit.y + hit.normal.y.round() as i32,
+            hit.z + hit.normal.z.round() as i32,
+        )
+    };
     if !world.in_bounds(x, y, z) {
         return PlaceOutcome::OutOfBounds;
     }
     let existing = world.get(x, y, z);
-    if existing != AIR && existing != WATER {
+    if existing != AIR && existing != WATER && !is_environment_plant(existing) {
         return PlaceOutcome::Blocked;
     }
     if block_intersects_player(player.pos, x, y, z) {
@@ -657,5 +666,25 @@ mod tests {
         path.push(format!("octopus-player-test-{}.octo", std::process::id()));
         save_world(&path, &world, &SaveMeta::default()).unwrap();
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn placing_a_solid_replaces_a_selected_non_collision_plant() {
+        let mut world = flat_test_world();
+        let target = (50, 45, 47);
+        world.set(target.0, target.1, target.2, SHORT_GRASS);
+        let mut player = Player::new(Vec3::new(50.5, 45.0, 50.5), 0.0);
+        player.pitch = -0.22;
+
+        let hit = target_block(&world, &player).expect("should see the grass plane");
+        assert_eq!((hit.x, hit.y, hit.z), target);
+        assert!(is_environment_plant(hit.block));
+
+        assert!(matches!(
+            place_block(&mut world, &player, PLANKS),
+            PlaceOutcome::Placed { x, y, z, block: PLANKS }
+                if (x, y, z) == target
+        ));
+        assert_eq!(world.get(target.0, target.1, target.2), PLANKS);
     }
 }

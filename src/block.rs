@@ -1,3 +1,4 @@
+#[path = "block/expansion.rs"]
 mod expansion;
 pub(crate) use expansion::*;
 

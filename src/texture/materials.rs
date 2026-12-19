@@ -2,6 +2,7 @@
 //! brick course, end-grain ring or oxidation seam reads at terminal scale.
 use super::*;
 
+#[path = "materials/building.rs"]
 mod building;
 
 #[inline]

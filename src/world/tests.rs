@@ -398,6 +398,7 @@ fn continent_shaping_varies_seeds_without_radial_ring_bias() {
     for seed in [100u64, 42, 2026, 777, 12345] {
         let noises = NoiseSet::new(seed);
         let mut land = 0usize;
+        let mut above_shore = 0usize;
         let mut total = 0usize;
         for pz in 0..32 {
             for px in 0..32 {
@@ -405,8 +406,14 @@ fn continent_shaping_varies_seeds_without_radial_ring_bias() {
                 let z = pz as f32 / 32.0 * WORLD_Z as f32 + 0.5;
                 let sample = noises.terrain(x, z);
                 total += 1;
-                if sample.height > SEA_LEVEL as f32 + 2.0 {
+                // fill_column floods strictly below sea level. A gentle dry
+                // shore counts as land, even when its relief is only 0–2 blocks.
+                let dry_land = sample.height >= SEA_LEVEL as f32;
+                if dry_land {
                     land += 1;
+                }
+                if sample.height > SEA_LEVEL as f32 + 2.0 {
+                    above_shore += 1;
                 }
                 if sample.height >= 60.0 {
                     mountain_samples += 1;
@@ -415,7 +422,7 @@ fn continent_shaping_varies_seeds_without_radial_ring_bias() {
                 let nz = (z - extent) / extent;
                 if nx * nx + nz * nz < 0.38 * 0.38 {
                     center_total += 1;
-                    if sample.height > SEA_LEVEL as f32 + 2.0 {
+                    if dry_land {
                         center_land += 1;
                     }
                 }
@@ -426,6 +433,10 @@ fn continent_shaping_varies_seeds_without_radial_ring_bias() {
             (0.25..=0.72).contains(&land_ratio),
             "seed {seed} land ratio {land_ratio:.2} should stay ocean-and-continent balanced"
         );
+        assert!(
+            above_shore * 2 >= land,
+            "seed {seed} should retain inland relief, not just a sea-level shelf: {above_shore}/{land}"
+        );
     }
     assert!(
             center_land * 100 >= center_total * 18,
@@ -435,6 +446,42 @@ fn continent_shaping_varies_seeds_without_radial_ring_bias() {
         mountain_samples > 20,
         "folded mountain belts should produce substantial high relief, got {mountain_samples}"
     );
+}
+
+#[test]
+fn explicit_inland_lake_can_fill_above_sea_level_without_flooding_dry_land() {
+    let sea = SEA_LEVEL;
+    let mut blocks = vec![AIR; WORLD_X * WORLD_Z * (sea as usize + 8)];
+    let noise = NoiseSet::new(100);
+    for (label, x, height, requested, expected_water) in [
+        ("ordinary ocean", 1, sea - 2, 0, sea),
+        ("dry coast at sea level", 2, sea, 0, sea),
+        ("ordinary land", 3, sea + 2, 0, sea + 2),
+        ("low inland lake", 4, sea - 2, sea + 6, sea + 6),
+    ] {
+        let col = Column {
+            height,
+            kind: KIND_SAND,
+            temp: 0.4,
+            humid: 0.1,
+            river: if requested > 0 { RIVER_CHANNEL } else { 0.0 },
+            water_level: requested,
+            surface: SAND,
+        };
+        fill_column(blocks.as_mut_ptr(), &noise, 100, x, 2, &col);
+        assert!(
+            is_solid(blocks[index(x, height as usize, 2)]),
+            "{label} must keep its bed"
+        );
+        for y in height + 1..=expected_water {
+            assert_eq!(blocks[index(x, y as usize, 2)], WATER, "{label} y={y}");
+        }
+        assert_eq!(
+            blocks[index(x, (expected_water + 1) as usize, 2)],
+            AIR,
+            "{label} must stop at its own surface"
+        );
+    }
 }
 
 #[test]
@@ -544,7 +591,10 @@ fn save_block_helpers_roundtrip_and_build_exact_file() {
 fn fixed_seed_block_hash_stays_stable() {
     let world = World::generate(2026);
     let hash = fnv1a32(&world.blocks);
-    assert_eq!(hash, 0x9547_462a);
+    // 035916b (9547462a) supplies the elevation baseline. Climate, connected
+    // channels, sediment and vegetation intentionally alter the final blocks.
+    // See tools/terrain_qa.py for the full-world comparison.
+    assert_eq!(hash, 0x8727_8ecf);
 }
 
 #[test]

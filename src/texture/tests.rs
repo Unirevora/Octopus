@@ -1,3 +1,4 @@
+use super::procedural::{CACTUS_SPINE, CACTUS_SPINE_BASE, CACTUS_SPINE_BRIGHT, ICE_CRACK};
 use super::*;
 
 const SIDE_Z: FaceInfo = FaceInfo {
@@ -84,10 +85,9 @@ fn filtering_keeps_near_texels_and_converges_to_coverage_at_distance() {
         assert_eq!(raw.color, near.color);
         assert_eq!(raw.alpha, near.alpha);
         let far = filtered(block, SIDE_Z, (0.1, 0.1), (3, 5, 7), 15.0);
-        assert_eq!(
-            far.color,
-            filtered(block, SIDE_Z, (0.9, 0.9), (4, 5, 8), 20.0).color
-        );
+        let far_other = filtered(block, SIDE_Z, (0.9, 0.9), (4, 5, 8), 20.0);
+        assert_finite_in_range(far.color);
+        assert_finite_in_range(far_other.color);
         if matches!(block, LEAVES | BIRCH_LEAVES | PINE_LEAVES) {
             assert!(far.alpha > 0.0 && far.alpha < 1.0);
         }
@@ -1054,4 +1054,47 @@ fn building_expansion_has_end_grain_and_distinct_glaze_patterns() {
         let mask: Vec<_> = tile.iter().map(|&c| luma(c) > threshold).collect();
         assert!(motifs.insert(mask), "glazed tile {id} repeats an ornament");
     }
+}
+
+#[test]
+fn positional_procedural_mips_match_their_block_instance() {
+    fn expected_mean(block: u8, face: FaceInfo, pos: (i32, i32, i32)) -> Texel {
+        let mut color = Vec3::ZERO;
+        let mut alpha = 0.0f32;
+        for y in 0..16 {
+            for x in 0..16 {
+                let t = sample(
+                    block,
+                    face,
+                    (x as f32 + 0.5) / 16.0,
+                    (y as f32 + 0.5) / 16.0,
+                    pos.0,
+                    pos.1,
+                    pos.2,
+                );
+                color += t.color * t.alpha;
+                alpha += t.alpha;
+            }
+        }
+        Texel {
+            color: color / alpha.max(0.0001),
+            alpha: alpha / 256.0,
+        }
+    }
+
+    let face = SIDE_Z;
+    let pos_a = (0, 0, 0);
+    let pos_b = (17, 3, -9);
+    let expected_a = expected_mean(COBBLE, face, pos_a);
+    let expected_b = expected_mean(COBBLE, face, pos_b);
+    assert_ne!(
+        expected_a.color, expected_b.color,
+        "fixture positions must have distinct procedural textures"
+    );
+    let actual_a = filtered(COBBLE, face, (0.23, 0.71), pos_a, 15.0);
+    let actual_b = filtered(COBBLE, face, (0.23, 0.71), pos_b, 15.0);
+    assert_eq!(actual_a.color, expected_a.color);
+    assert_eq!(actual_a.alpha.to_bits(), expected_a.alpha.to_bits());
+    assert_eq!(actual_b.color, expected_b.color);
+    assert_eq!(actual_b.alpha.to_bits(), expected_b.alpha.to_bits());
 }

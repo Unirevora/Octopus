@@ -352,16 +352,54 @@ impl World {
         }
     }
 
+    fn climate_at_column(&self, x: i32, z: i32, height: i32) -> TerrainSample {
+        let sample = self.noises.terrain(x as f32 + 0.5, z as f32 + 0.5);
+        let shadow = rain_shadow_at(&self.rain_shadow, x as usize, z as usize);
+        sample.with_terrain_context(height as f32, shadow)
+    }
+
+    // Saves contain the voxel map, not the exact version of the generator
+    // that made it. Reuse actual ground, not an imagined new mountain or
+    // ocean at these coordinates, and ignore the built or planted cover.
+    fn climate_ground_y(&self, x: i32, z: i32) -> i32 {
+        (0..WORLD_Y as i32)
+            .rev()
+            .find(|&y| {
+                matches!(
+                    self.get(x, y, z),
+                    GRASS
+                        | DIRT
+                        | STONE
+                        | PODZOL
+                        | SNOW
+                        | SAND
+                        | RED_SAND
+                        | GRAVEL
+                        | CLAY
+                        | MUD
+                        | MOSS_BLOCK
+                        | TERRACOTTA
+                        | SANDSTONE
+                        | RED_SANDSTONE
+                        | BEDROCK
+                        | COAL_ORE
+                        | IRON_ORE
+                        | GOLD_ORE
+                        | DIAMOND_ORE
+                        | EMERALD_ORE
+                        | LAPIS_ORE
+                )
+            })
+            .unwrap_or(SEA_LEVEL - 1)
+    }
+
     pub fn biome_at(&self, fx: f32, fz: f32) -> BiomeInfo {
         let x = fx.floor() as i32;
         let z = fz.floor() as i32;
         if x < 0 || z < 0 || x >= WORLD_X as i32 || z >= WORLD_Z as i32 {
             return biome_info(BIOME_OCEAN);
         }
-        let mut sample = self.noises.terrain(fx, fz);
-        let shadow = rain_shadow_at(&self.rain_shadow, x as usize, z as usize);
-        sample.temp = (sample.temp + shadow * 0.045).clamp(-1.0, 0.9);
-        sample.humid = (sample.humid - shadow * 0.14).clamp(-1.0, 1.0);
+        let sample = self.climate_at_column(x, z, self.climate_ground_y(x, z));
         let river = self
             .rivers
             .get(z as usize * WORLD_X + x as usize)
@@ -371,25 +409,35 @@ impl World {
     }
 
     fn classify_biome(&self, x: i32, z: i32, height: f32, temp: f32, humid: f32, river: f32) -> u8 {
-        let cold = is_cold(temp, height);
-        let dry = is_dry(temp, humid, height);
-        if river > 0.55 {
-            if height < SEA_LEVEL as f32 && is_freezing(temp, height) {
-                return BIOME_FROZEN_OCEAN;
+        if height < SEA_LEVEL as f32 && river <= 0.55 {
+            match self.get(x, SEA_LEVEL, z) {
+                ICE => return BIOME_FROZEN_OCEAN,
+                WATER => return BIOME_OCEAN,
+                _ => {}
             }
-            return BIOME_RIVER;
         }
-        if height < SEA_LEVEL as f32 {
-            if self.get(x, SEA_LEVEL, z) == ICE || is_freezing(temp, height) {
-                return BIOME_FROZEN_OCEAN;
-            }
-            return BIOME_OCEAN;
-        }
-        climate_biome(height, temp, humid, river, cold, dry)
+        climate_biome(height, temp, humid, river)
+    }
+
+    fn spawn_cover(block: u8) -> bool {
+        matches!(
+            block,
+            SHORT_GRASS | FERN | POPPY | DANDELION | CORNFLOWER | OXEYE_DAISY
+        ) && !is_solid(block)
+    }
+
+    fn spawn_surface_y(&self, x: i32, z: i32) -> i32 {
+        (0..WORLD_Y as i32)
+            .rev()
+            .find(|&y| {
+                let block = self.get(x, y, z);
+                !matches!(block, AIR | WATER) && !Self::spawn_cover(block)
+            })
+            .unwrap_or(0)
     }
 
     fn spawn_candidate(&self, x: i32, z: i32) -> Option<(f32, f32)> {
-        let top_y = self.column_top_y(x, z);
+        let top_y = self.spawn_surface_y(x, z);
         let top = self.get(x, top_y, z);
         if !matches!(top, GRASS | PODZOL | SNOW | SAND | RED_SAND | DIRT | STONE) {
             return None;
@@ -399,11 +447,12 @@ impl World {
             return None;
         }
         for dy in 1..=4 {
-            if self.get(x, top_y + dy, z) != AIR {
+            let block = self.get(x, top_y + dy, z);
+            if block != AIR && !Self::spawn_cover(block) {
                 return None;
             }
         }
-        let sample = self.noises.terrain(x as f32 + 0.5, z as f32 + 0.5);
+        let sample = self.climate_at_column(x, z, top_y);
         let river = self
             .rivers
             .get(z as usize * WORLD_X + x as usize)
@@ -438,7 +487,7 @@ impl World {
                 }
                 let nx = (x + ox).clamp(0, WORLD_X as i32 - 1);
                 let nz = (z + oz).clamp(0, WORLD_Z as i32 - 1);
-                let neighbor_top = self.column_top_y(nx, nz);
+                let neighbor_top = self.spawn_surface_y(nx, nz);
                 let drop = (neighbor_top - top_y).abs();
                 if drop > 1 {
                     uneven += (drop - 1) as f32 * 0.42;
@@ -472,9 +521,10 @@ impl World {
         let water_at = |ox: i32, oz: i32| -> bool {
             let nx = (x + ox).clamp(0, WORLD_X as i32 - 1);
             let nz = (z + oz).clamp(0, WORLD_Z as i32 - 1);
-            let neighbor_top = self.column_top_y(nx, nz);
-            let neighbor = self.get(nx, neighbor_top, nz);
-            neighbor == WATER || neighbor == ICE || neighbor_top <= SEA_LEVEL
+            let neighbor_top = self.spawn_surface_y(nx, nz);
+            self.get(nx, neighbor_top, nz) == ICE
+                || self.get(nx, neighbor_top + 1, nz) == WATER
+                || neighbor_top <= SEA_LEVEL
         };
         for (ox, oz) in [
             (-6, 0),
@@ -697,3 +747,6 @@ pub fn seed_from_text(text: &str) -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod climate_queries;

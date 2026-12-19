@@ -7,32 +7,22 @@ use crate::block::*;
 use crate::math::Vec3;
 use crate::texture::{FaceInfo, Texel};
 
-const FACE_SLOTS: usize = 6;
-const MAX_TEXTURE_DIMENSION: u32 = 512;
-const NO_NAMES: &[&str] = &[];
+#[cfg(any(test, octopus_private_minecraft))]
+mod container;
+#[cfg(any(test, octopus_private_minecraft))]
+mod embedded;
+mod spec;
+use spec::{block_spec, FACE_SLOTS, GRASS_OVERLAY};
 
-const N_DIRT: &[&str] = &["dirt"];
-const N_OAK_PLANKS: &[&str] = &["oak_planks", "planks_oak"];
-const N_OAK_LOG_TOP: &[&str] = &["oak_log_top", "log_oak_top"];
-const N_SPRUCE_LOG_TOP: &[&str] = &["spruce_log_top", "log_spruce_top"];
-const N_BIRCH_LOG_TOP: &[&str] = &["birch_log_top", "log_birch_top"];
-const N_JUNGLE_LOG_TOP: &[&str] = &["jungle_log_top", "log_jungle_top"];
-const N_ACACIA_LOG_TOP: &[&str] = &["acacia_log_top", "log_acacia_top"];
-const N_DARK_OAK_LOG_TOP: &[&str] = &["dark_oak_log_top", "log_big_oak_top"];
-const N_SANDSTONE_TOP: &[&str] = &["sandstone_top"];
-const N_SANDSTONE_BOTTOM: &[&str] = &["sandstone_bottom"];
-const N_RED_SANDSTONE_TOP: &[&str] = &["red_sandstone_top"];
-const N_RED_SANDSTONE_BOTTOM: &[&str] = &["red_sandstone_bottom"];
-const N_FURNACE_TOP: &[&str] = &["furnace_top"];
-const N_FURNACE_SIDE: &[&str] = &["furnace_side"];
-const N_CACTUS_TOP: &[&str] = &["cactus_top"];
-const N_CACTUS_BOTTOM: &[&str] = &["cactus_bottom"];
-const N_PUMPKIN_TOP: &[&str] = &["pumpkin_top"];
+const MAX_TEXTURE_DIMENSION: u32 = 512;
+const MAX_ANIMATION_HEIGHT: u32 = 4096;
 
 #[derive(Clone, Debug)]
 pub struct PackInfo {
     pub name: String,
-    pub directory: PathBuf,
+    pub embedded_version: Option<String>,
+    pub external_faces: usize,
+    pub complete_blocks: usize,
     pub loaded_textures: usize,
     pub bound_faces: usize,
     pub missing_faces: usize,
@@ -137,7 +127,8 @@ fn tint_for(block: u8, slot: usize) -> Tint {
 
 pub struct TexturePack {
     name: String,
-    directory: PathBuf,
+    embedded_version: Option<String>,
+    external_faces: usize,
     tiles: Vec<TextureTile>,
     bindings: Box<[[i16; FACE_SLOTS]; BLOCK_COUNT as usize]>,
     bound_faces: usize,
@@ -160,37 +151,90 @@ impl TexturePack {
             .filter(|part| !part.is_empty())
             .unwrap_or("local")
             .to_string();
+        let mut cache: HashMap<(PathBuf, Tint), Option<usize>> = HashMap::new();
+        Ok(Self::bind(name, |pack, names, tint| {
+            pack.load_first(&bases, names, tint, &mut cache)
+        }))
+    }
+
+    fn bind(
+        name: String,
+        mut resolve: impl FnMut(&mut Self, &'static [&'static str], Tint) -> Option<usize>,
+    ) -> Self {
         let mut pack = Self {
             name,
-            directory: root.to_path_buf(),
+            embedded_version: None,
+            external_faces: 0,
             tiles: Vec::new(),
             bindings: Box::new([[-1; FACE_SLOTS]; BLOCK_COUNT as usize]),
             bound_faces: 0,
             missing_faces: 0,
             warnings: Vec::new(),
         };
-        let mut cache: HashMap<(PathBuf, Tint), Option<usize>> = HashMap::new();
-        // Flat blocks share all six faces, including their misses in partial packs.
-        // Resolve each alias-list and tint once instead of probing the filesystem per face.
+        // Shared alias lists bind once, including their misses in partial packs.
         let mut resolved = HashMap::new();
         for block in 1..BLOCK_COUNT {
             let spec = block_spec(block);
             for slot in 0..FACE_SLOTS {
                 let names = spec.aliases(slot);
                 let tint = tint_for(block, slot);
-                let tile = resolved
+                let tile = *resolved
                     .entry((names, tint))
-                    .or_insert_with(|| pack.load_first(&bases, names, tint, &mut cache));
-                match *tile {
-                    Some(tile) => {
-                        pack.bindings[block as usize][slot] = tile as i16;
-                        pack.bound_faces += 1;
-                    }
-                    None => pack.missing_faces += 1,
+                    .or_insert_with(|| resolve(&mut pack, names, tint));
+                if let Some(tile) = tile {
+                    pack.bindings[block as usize][slot] = tile as i16;
+                    pack.bound_faces += 1;
+                } else {
+                    pack.missing_faces += 1;
                 }
             }
         }
-        Ok(pack)
+
+        if [0, 1, 4, 5]
+            .iter()
+            .any(|&slot| pack.bindings[GRASS as usize][slot] >= 0)
+        {
+            if let Some(overlay) = resolve(&mut pack, GRASS_OVERLAY, Tint::Grass) {
+                pack.compose_grass_overlay(overlay);
+            }
+        }
+        pack
+    }
+
+    fn compose_grass_overlay(&mut self, overlay: usize) {
+        let mut baked = [(-1, -1); 4];
+        for (used, slot) in [0, 1, 4, 5].into_iter().enumerate() {
+            let base = self.bindings[GRASS as usize][slot];
+            if base < 0 {
+                continue;
+            }
+            let merged = baked[..used]
+                .iter()
+                .find(|(source, _)| *source == base)
+                .map_or_else(
+                    || {
+                        let top = &self.tiles[overlay];
+                        let bottom = &self.tiles[base as usize];
+                        let texels = std::array::from_fn(|i| {
+                            let fg = top.texels[i];
+                            let bg = bottom.texels[i];
+                            let uncovered = bg.alpha * (1.0 - fg.alpha);
+                            let alpha = fg.alpha + uncovered;
+                            Texel {
+                                color: (fg.color * fg.alpha + bg.color * uncovered)
+                                    / alpha.max(0.0001),
+                                alpha,
+                            }
+                        });
+                        let merged = self.tiles.len() as i16;
+                        self.tiles.push(TextureTile { texels });
+                        merged
+                    },
+                    |(_, index)| *index,
+                );
+            baked[used] = (base, merged);
+            self.bindings[GRASS as usize][slot] = merged;
+        }
     }
 
     fn load_first(
@@ -213,7 +257,10 @@ impl TexturePack {
                     }
                     continue;
                 }
-                match decode_texture(&path) {
+                match File::open(&path)
+                    .map_err(|error| format!("无法打开：{error}"))
+                    .and_then(|file| decode_texture(BufReader::new(file)))
+                {
                     Ok(mut tile) => {
                         if let Some(color) = tint.color() {
                             tile = tile.tint_grayscale(color);
@@ -231,6 +278,35 @@ impl TexturePack {
             }
         }
         None
+    }
+
+    pub fn load_embedded() -> Result<Option<Self>, String> {
+        #[cfg(octopus_private_minecraft)]
+        {
+            embedded::load(embedded::BUILT_IN).map(Some)
+        }
+        #[cfg(not(octopus_private_minecraft))]
+        {
+            Ok(None)
+        }
+    }
+
+    /// A private edition may layer an explicitly requested pack over the
+    /// complete vanilla atlas. Blank/corrupt external faces never reach
+    /// the procedural or placeholder sampler.
+    pub fn layer_external(&mut self, other: Self) {
+        let offset = self.tiles.len();
+        self.external_faces = other.bound_faces;
+        self.tiles.extend(other.tiles);
+        for (base_row, overlay_row) in self.bindings.iter_mut().zip(other.bindings.iter()) {
+            for (base, overlay) in base_row.iter_mut().zip(overlay_row) {
+                if *overlay >= 0 {
+                    debug_assert!(*base >= 0, "embedded base is complete");
+                    *base = (offset + *overlay as usize) as i16;
+                }
+            }
+        }
+        self.warnings.extend(other.warnings);
     }
 
     #[inline]
@@ -253,7 +329,17 @@ impl TexturePack {
     pub fn info(&self) -> PackInfo {
         PackInfo {
             name: self.name.clone(),
-            directory: self.directory.clone(),
+            embedded_version: self.embedded_version.clone(),
+            external_faces: if self.embedded_version.is_some() {
+                self.external_faces
+            } else {
+                self.bound_faces
+            },
+            complete_blocks: self
+                .bindings
+                .iter()
+                .filter(|row| row.iter().all(|&tile| tile >= 0))
+                .count(),
             loaded_textures: self.tiles.len(),
             bound_faces: self.bound_faces,
             missing_faces: self.missing_faces,
@@ -310,313 +396,6 @@ pub fn looks_like_pack(root: &Path) -> bool {
     })
 }
 
-#[derive(Clone, Copy)]
-struct FaceSpec {
-    top: &'static [&'static str],
-    bottom: &'static [&'static str],
-    side: &'static [&'static str],
-    front: &'static [&'static str],
-}
-
-impl FaceSpec {
-    fn aliases(self, slot: usize) -> &'static [&'static str] {
-        match slot {
-            2 => self.top,
-            3 => self.bottom,
-            4 if !self.front.is_empty() => self.front,
-            _ => self.side,
-        }
-    }
-}
-
-fn simple(names: &'static [&'static str]) -> FaceSpec {
-    FaceSpec {
-        top: names,
-        bottom: names,
-        side: names,
-        front: NO_NAMES,
-    }
-}
-
-fn layered(
-    top: &'static [&'static str],
-    bottom: &'static [&'static str],
-    side: &'static [&'static str],
-) -> FaceSpec {
-    FaceSpec {
-        top,
-        bottom,
-        side,
-        front: NO_NAMES,
-    }
-}
-
-fn fronted(
-    top: &'static [&'static str],
-    bottom: &'static [&'static str],
-    side: &'static [&'static str],
-    front: &'static [&'static str],
-) -> FaceSpec {
-    FaceSpec {
-        top,
-        bottom,
-        side,
-        front,
-    }
-}
-
-// Most vanilla-facing resource pack columns use <texture>_top for both ends.
-macro_rules! column {
-    ($texture:literal) => {
-        layered(
-            &[concat!($texture, "_top")],
-            &[concat!($texture, "_top")],
-            &[$texture],
-        )
-    };
-}
-
-fn block_spec(block: u8) -> FaceSpec {
-    let none = simple(NO_NAMES);
-    match block {
-        GRASS => layered(
-            &["grass_block_top", "grass_top"],
-            N_DIRT,
-            &["grass_block_side", "grass_side"],
-        ),
-        DIRT => simple(N_DIRT),
-        STONE => simple(&["stone"]),
-        COBBLE => simple(&["cobblestone"]),
-        SAND => simple(&["sand"]),
-        LOG => layered(N_OAK_LOG_TOP, N_OAK_LOG_TOP, &["oak_log", "log_oak"]),
-        LEAVES => simple(&["oak_leaves", "leaves_oak"]),
-        PINE_LEAVES => simple(&["spruce_leaves", "leaves_spruce"]),
-        PLANKS => simple(N_OAK_PLANKS),
-        BRICK => simple(&["bricks"]),
-        GLASS => simple(&["glass"]),
-        SNOW => simple(&["snow", "snow_block"]),
-        GLOWSTONE => simple(&["glowstone"]),
-        WATER => simple(&["water_still", "water"]),
-        STONE_BRICKS => simple(&["stone_bricks", "stonebrick"]),
-        MOSSY_COBBLE => simple(&["mossy_cobblestone", "cobblestone_mossy"]),
-        OBSIDIAN => simple(&["obsidian"]),
-        ICE => simple(&["ice", "packed_ice"]),
-        SEA_LANTERN => simple(&["sea_lantern"]),
-        BEDROCK => simple(&["bedrock"]),
-        CACTUS => layered(N_CACTUS_TOP, N_CACTUS_BOTTOM, &["cactus_side"]),
-        PODZOL => layered(&["podzol_top"], N_DIRT, &["podzol_side"]),
-        RED_SAND => simple(&["red_sand"]),
-        GRAVEL => simple(&["gravel"]),
-        CLAY => simple(&["clay"]),
-        SPRUCE_LOG => layered(
-            N_SPRUCE_LOG_TOP,
-            N_SPRUCE_LOG_TOP,
-            &["spruce_log", "log_spruce"],
-        ),
-        BIRCH_LOG => layered(
-            N_BIRCH_LOG_TOP,
-            N_BIRCH_LOG_TOP,
-            &["birch_log", "log_birch"],
-        ),
-        BIRCH_LEAVES => simple(&["birch_leaves", "leaves_birch"]),
-        MOSS_BLOCK => simple(&["moss_block"]),
-        PUMPKIN => fronted(
-            N_PUMPKIN_TOP,
-            N_PUMPKIN_TOP,
-            &["pumpkin_side"],
-            &["carved_pumpkin", "pumpkin_face_off", "pumpkin_side"],
-        ),
-        COAL_ORE => simple(&["coal_ore"]),
-        IRON_ORE => simple(&["iron_ore"]),
-        GOLD_ORE => simple(&["gold_ore"]),
-        DIAMOND_ORE => simple(&["diamond_ore"]),
-        EMERALD_ORE => simple(&["emerald_ore"]),
-        LAPIS_ORE => simple(&["lapis_ore"]),
-        COAL_BLOCK => simple(&["coal_block"]),
-        IRON_BLOCK => simple(&["iron_block"]),
-        GOLD_BLOCK => simple(&["gold_block"]),
-        DIAMOND_BLOCK => simple(&["diamond_block"]),
-        EMERALD_BLOCK => simple(&["emerald_block"]),
-        LAPIS_BLOCK => simple(&["lapis_block"]),
-        SPRUCE_PLANKS => simple(&["spruce_planks", "planks_spruce"]),
-        BIRCH_PLANKS => simple(&["birch_planks", "planks_birch"]),
-        MOSSY_STONE_BRICKS => simple(&["mossy_stone_bricks", "stonebrick_mossy"]),
-        CRACKED_STONE_BRICKS => simple(&["cracked_stone_bricks", "stonebrick_cracked"]),
-        CHISELED_STONE_BRICKS => simple(&["chiseled_stone_bricks", "stonebrick_carved"]),
-        SANDSTONE => layered(
-            N_SANDSTONE_TOP,
-            N_SANDSTONE_BOTTOM,
-            &["sandstone", "sandstone_normal"],
-        ),
-        RED_SANDSTONE => layered(
-            N_RED_SANDSTONE_TOP,
-            N_RED_SANDSTONE_BOTTOM,
-            &["red_sandstone", "red_sandstone_normal"],
-        ),
-        TERRACOTTA => simple(&["terracotta", "hardened_clay"]),
-        BOOKSHELF => layered(N_OAK_PLANKS, N_OAK_PLANKS, &["bookshelf"]),
-        CRAFTING_TABLE => fronted(
-            &["crafting_table_top"],
-            N_OAK_PLANKS,
-            &["crafting_table_side"],
-            &["crafting_table_front", "crafting_table_side"],
-        ),
-        FURNACE => fronted(
-            N_FURNACE_TOP,
-            N_FURNACE_TOP,
-            N_FURNACE_SIDE,
-            &["furnace_front", "furnace_front_on", "furnace_side"],
-        ),
-        WHITE_WOOL => simple(&["white_wool", "wool_colored_white"]),
-        RED_WOOL => simple(&["red_wool", "wool_colored_red"]),
-        BLUE_WOOL => simple(&["blue_wool", "wool_colored_blue"]),
-        JUNGLE_LOG => layered(
-            N_JUNGLE_LOG_TOP,
-            N_JUNGLE_LOG_TOP,
-            &["jungle_log", "log_jungle"],
-        ),
-        JUNGLE_LEAVES => simple(&["jungle_leaves", "leaves_jungle"]),
-        ACACIA_LOG => layered(
-            N_ACACIA_LOG_TOP,
-            N_ACACIA_LOG_TOP,
-            &["acacia_log", "log_acacia"],
-        ),
-        ACACIA_LEAVES => simple(&["acacia_leaves", "leaves_acacia"]),
-        DARK_OAK_LOG => layered(
-            N_DARK_OAK_LOG_TOP,
-            N_DARK_OAK_LOG_TOP,
-            &["dark_oak_log", "log_big_oak"],
-        ),
-        DARK_OAK_LEAVES => simple(&["dark_oak_leaves", "leaves_big_oak"]),
-        SHORT_GRASS => simple(&["grass", "short_grass"]),
-        FERN => simple(&["fern"]),
-        POPPY => simple(&["poppy"]),
-        DANDELION => simple(&["dandelion"]),
-        CORNFLOWER => simple(&["cornflower"]),
-        OXEYE_DAISY => simple(&["oxeye_daisy"]),
-        RED_MUSHROOM => simple(&["red_mushroom"]),
-        BROWN_MUSHROOM => simple(&["brown_mushroom"]),
-        DEAD_BUSH => simple(&["dead_bush"]),
-        ORANGE_WOOL => simple(&["orange_wool", "wool_colored_orange"]),
-        MAGENTA_WOOL => simple(&["magenta_wool", "wool_colored_magenta"]),
-        LIGHT_BLUE_WOOL => simple(&["light_blue_wool", "wool_colored_light_blue"]),
-        YELLOW_WOOL => simple(&["yellow_wool", "wool_colored_yellow"]),
-        LIME_WOOL => simple(&["lime_wool", "wool_colored_lime"]),
-        PINK_WOOL => simple(&["pink_wool", "wool_colored_pink"]),
-        GRAY_WOOL => simple(&["gray_wool", "wool_colored_gray"]),
-        LIGHT_GRAY_WOOL => simple(&["light_gray_wool", "wool_colored_silver"]),
-        CYAN_WOOL => simple(&["cyan_wool", "wool_colored_cyan"]),
-        PURPLE_WOOL => simple(&["purple_wool", "wool_colored_purple"]),
-        BROWN_WOOL => simple(&["brown_wool", "wool_colored_brown"]),
-        GREEN_WOOL => simple(&["green_wool", "wool_colored_green"]),
-        BLACK_WOOL => simple(&["black_wool", "wool_colored_black"]),
-        WHITE_STAINED_GLASS => simple(&["white_stained_glass", "glass_white"]),
-        ORANGE_STAINED_GLASS => simple(&["orange_stained_glass", "glass_orange"]),
-        MAGENTA_STAINED_GLASS => simple(&["magenta_stained_glass", "glass_magenta"]),
-        LIGHT_BLUE_STAINED_GLASS => simple(&["light_blue_stained_glass", "glass_light_blue"]),
-        YELLOW_STAINED_GLASS => simple(&["yellow_stained_glass", "glass_yellow"]),
-        LIME_STAINED_GLASS => simple(&["lime_stained_glass", "glass_lime"]),
-        PINK_STAINED_GLASS => simple(&["pink_stained_glass", "glass_pink"]),
-        GRAY_STAINED_GLASS => simple(&["gray_stained_glass", "glass_gray"]),
-        LIGHT_GRAY_STAINED_GLASS => simple(&["light_gray_stained_glass", "glass_silver"]),
-        CYAN_STAINED_GLASS => simple(&["cyan_stained_glass", "glass_cyan"]),
-        PURPLE_STAINED_GLASS => simple(&["purple_stained_glass", "glass_purple"]),
-        BLUE_STAINED_GLASS => simple(&["blue_stained_glass", "glass_blue"]),
-        BROWN_STAINED_GLASS => simple(&["brown_stained_glass", "glass_brown"]),
-        GREEN_STAINED_GLASS => simple(&["green_stained_glass", "glass_green"]),
-        RED_STAINED_GLASS => simple(&["red_stained_glass", "glass_red"]),
-        BLACK_STAINED_GLASS => simple(&["black_stained_glass", "glass_black"]),
-        CHERRY_LOG => layered(&["cherry_log_top"], &["cherry_log_top"], &["cherry_log"]),
-        MANGROVE_LOG => layered(
-            &["mangrove_log_top"],
-            &["mangrove_log_top"],
-            &["mangrove_log"],
-        ),
-        BASALT => layered(&["basalt_top"], &["basalt_top"], &["basalt_side"]),
-        POLISHED_BASALT => layered(
-            &["polished_basalt_top"],
-            &["polished_basalt_top"],
-            &["polished_basalt_side"],
-        ),
-        DEEPSLATE => layered(&["deepslate_top"], &["deepslate_top"], &["deepslate"]),
-        QUARTZ_BLOCK => layered(
-            &["quartz_block_top"],
-            &["quartz_block_bottom"],
-            &["quartz_block_side"],
-        ),
-        QUARTZ_PILLAR => layered(
-            &["quartz_pillar_top"],
-            &["quartz_pillar_top"],
-            &["quartz_pillar"],
-        ),
-        SMOOTH_QUARTZ => simple(&["quartz_block_bottom", "smooth_quartz"]),
-        OCHRE_FROGLIGHT => layered(
-            &["ochre_froglight_top"],
-            &["ochre_froglight_top"],
-            &["ochre_froglight_side"],
-        ),
-        SMOOTH_SANDSTONE => simple(&["sandstone_top", "smooth_sandstone"]),
-        SMOOTH_RED_SANDSTONE => simple(&["red_sandstone_top", "smooth_red_sandstone"]),
-        CUT_SANDSTONE => layered(&["sandstone_top"], &["sandstone_top"], &["cut_sandstone"]),
-        CUT_RED_SANDSTONE => layered(
-            &["red_sandstone_top"],
-            &["red_sandstone_top"],
-            &["cut_red_sandstone"],
-        ),
-        CHISELED_SANDSTONE => layered(
-            &["sandstone_top"],
-            &["sandstone_top"],
-            &["chiseled_sandstone"],
-        ),
-        CHISELED_RED_SANDSTONE => layered(
-            &["red_sandstone_top"],
-            &["red_sandstone_top"],
-            &["chiseled_red_sandstone"],
-        ),
-        CHISELED_QUARTZ_BLOCK => column!("chiseled_quartz_block"),
-        CHISELED_TUFF => column!("chiseled_tuff"),
-        CHISELED_TUFF_BRICKS => column!("chiseled_tuff_bricks"),
-        PURPUR_PILLAR => column!("purpur_pillar"),
-        STRIPPED_OAK_LOG => column!("stripped_oak_log"),
-        STRIPPED_SPRUCE_LOG => column!("stripped_spruce_log"),
-        STRIPPED_BIRCH_LOG => column!("stripped_birch_log"),
-        STRIPPED_JUNGLE_LOG => column!("stripped_jungle_log"),
-        STRIPPED_ACACIA_LOG => column!("stripped_acacia_log"),
-        STRIPPED_DARK_OAK_LOG => column!("stripped_dark_oak_log"),
-        STRIPPED_CHERRY_LOG => column!("stripped_cherry_log"),
-        STRIPPED_MANGROVE_LOG => column!("stripped_mangrove_log"),
-        BAMBOO_BLOCK => column!("bamboo_block"),
-        CRIMSON_STEM => column!("crimson_stem"),
-        WARPED_STEM => column!("warped_stem"),
-        STRIPPED_CRIMSON_STEM => column!("stripped_crimson_stem"),
-        STRIPPED_WARPED_STEM => column!("stripped_warped_stem"),
-        MAGMA_BLOCK => simple(&["magma", "magma_block"]),
-        CHISELED_BOOKSHELF => fronted(
-            &["chiseled_bookshelf_top"],
-            &["chiseled_bookshelf_top"],
-            &["chiseled_bookshelf_side"],
-            &["chiseled_bookshelf_empty", "chiseled_bookshelf_side"],
-        ),
-        HAY_BLOCK => layered(&["hay_block_top"], &["hay_block_top"], &["hay_block_side"]),
-        DRIED_KELP_BLOCK => layered(
-            &["dried_kelp_top"],
-            &["dried_kelp_bottom"],
-            &["dried_kelp_side"],
-        ),
-        VERDANT_FROGLIGHT => layered(
-            &["verdant_froglight_top"],
-            &["verdant_froglight_top"],
-            &["verdant_froglight_side"],
-        ),
-        PEARLESCENT_FROGLIGHT => layered(
-            &["pearlescent_froglight_top"],
-            &["pearlescent_froglight_top"],
-            &["pearlescent_froglight_side"],
-        ),
-        _ => material(block).map_or(none, |m| simple(m.filenames)),
-    }
-}
-
 struct SourceImage<'a> {
     data: &'a [u8],
     stride: usize,
@@ -661,9 +440,8 @@ impl SourceImage<'_> {
     }
 }
 
-fn decode_texture(path: &Path) -> Result<TextureTile, String> {
-    let file = File::open(path).map_err(|error| format!("无法打开：{error}"))?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
+fn decode_texture(bytes: impl std::io::Read) -> Result<TextureTile, String> {
+    let mut decoder = png::Decoder::new(bytes);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
@@ -672,10 +450,15 @@ fn decode_texture(path: &Path) -> Result<TextureTile, String> {
         let info = reader.info();
         (info.width, info.height)
     };
-    if width == 0 || height == 0 || width > MAX_TEXTURE_DIMENSION || height > MAX_TEXTURE_DIMENSION
-    {
+    let animation = width > 0 && height > width && height.is_multiple_of(width);
+    let height_limit = if animation {
+        MAX_ANIMATION_HEIGHT
+    } else {
+        MAX_TEXTURE_DIMENSION
+    };
+    if width == 0 || height == 0 || width > MAX_TEXTURE_DIMENSION || height > height_limit {
         return Err(format!(
-            "尺寸 {width}x{height} 无效（上限 {MAX_TEXTURE_DIMENSION}）"
+            "尺寸 {width}x{height} 无效（上限 {MAX_TEXTURE_DIMENSION}x{height_limit}）"
         ));
     }
     let mut buffer = vec![0u8; reader.output_buffer_size()];
@@ -974,6 +757,80 @@ mod tests {
         assert!(close(silver_wool.color.x, 170.0 / 255.0));
         let gray_glass = pack.sample(GRAY_STAINED_GLASS, SIDE, 0, 0).unwrap();
         assert!(close(gray_glass.color.x, 90.0 / 255.0));
+    }
+
+    #[test]
+    fn vanilla_grass_combines_tinted_overlay_and_bare_side() {
+        let root = TempDirectory::new("grass-overlay");
+        write_png(&root.0.join("grass_block_side.png"), 16, 16, |_, _| {
+            [151, 89, 47, 255]
+        });
+        write_png(
+            &root.0.join("grass_block_side_overlay.png"),
+            16,
+            16,
+            |_, y| {
+                if y < 4 {
+                    [200, 200, 200, 255]
+                } else {
+                    [200, 200, 200, 0]
+                }
+            },
+        );
+        let pack = TexturePack::load(&root.0).unwrap();
+        let fringe = pack.sample(GRASS, SIDE, 0, 2).unwrap();
+        let dirt = pack.sample(GRASS, SIDE, 0, 8).unwrap();
+        assert!(close(fringe.color.y, 200.0 / 255.0 * 0.74));
+        assert!(fringe.color.y > fringe.color.x && fringe.color.x > fringe.color.z);
+        assert!(close(dirt.color.x, 151.0 / 255.0));
+        assert!(close(dirt.color.y, 89.0 / 255.0));
+        assert!(close(dirt.color.z, 47.0 / 255.0));
+        assert_eq!(fringe.alpha, 1.0);
+        assert_eq!(dirt.alpha, 1.0);
+    }
+
+    #[test]
+    fn vanilla_direction_uses_plain_pumpkin_and_flowing_water_sides() {
+        let root = TempDirectory::new("vanilla-directions");
+        for (name, pixel) in [
+            ("pumpkin_side", [177, 83, 5, 255]),
+            ("carved_pumpkin", [10, 56, 12, 255]),
+            ("crafting_table_front", [0, 255, 0, 255]),
+            ("crafting_table_side", [255, 0, 0, 255]),
+            ("water_still", [0, 0, 255, 181]),
+        ] {
+            write_png(&root.0.join(format!("{name}.png")), 16, 16, |_, _| pixel);
+        }
+        // A wider Minecraft animation strip still has 32x32 frames.
+        write_png(&root.0.join("water_flow.png"), 32, 1024, |_, y| {
+            if y < 32 {
+                [0, 255, 0, 140]
+            } else {
+                [255, 0, 0, 158]
+            }
+        });
+
+        let pack = TexturePack::load(&root.0).unwrap();
+        assert!(close(
+            pack.sample(PUMPKIN, SIDE, 6, 4).unwrap().color.x,
+            177.0 / 255.0
+        ));
+        let north = FaceInfo { axis: 2, neg: true };
+        let west = FaceInfo { axis: 0, neg: true };
+        for face in [north, west] {
+            assert!(close(
+                pack.sample(CRAFTING_TABLE, face, 4, 5).unwrap().color.y,
+                1.0
+            ));
+        }
+        assert!(close(
+            pack.sample(CRAFTING_TABLE, SIDE, 4, 5).unwrap().color.x,
+            1.0
+        ));
+        assert!(close(pack.sample(WATER, TOP, 4, 5).unwrap().color.z, 1.0));
+        let flow = pack.sample(WATER, SIDE, 4, 5).unwrap();
+        assert!(close(flow.color.y, 1.0));
+        assert!(close(flow.alpha, 140.0 / 255.0));
     }
 
     #[test]

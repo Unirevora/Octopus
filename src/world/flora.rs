@@ -1,8 +1,8 @@
 use crate::block::*;
 use crate::math::{hash3_i, hash_unit};
 
-use super::biome::*;
-use super::column::{climate_biome, index, is_cold, is_dry, Column};
+use super::biome::climate_biome;
+use super::column::{index, Column};
 use super::{WORLD_X, WORLD_Y, WORLD_Z};
 
 pub(super) fn is_tree_block(id: u8) -> bool {
@@ -24,97 +24,11 @@ pub(super) fn is_tree_block(id: u8) -> bool {
 }
 
 pub(super) fn column_biome(col: &Column) -> u8 {
-    let height = col.height as f32;
-    let cold = is_cold(col.temp, height);
-    let dry = is_dry(col.temp, col.humid, height);
-    climate_biome(height, col.temp, col.humid, col.river, cold, dry)
+    climate_biome(col.height as f32, col.temp, col.humid, col.river)
 }
 
-pub(super) fn select_plant(biome: u8, roll: f32) -> u8 {
-    match biome {
-        BIOME_MEADOWS => {
-            if roll < 0.28 {
-                SHORT_GRASS
-            } else if roll < 0.44 {
-                POPPY
-            } else if roll < 0.59 {
-                DANDELION
-            } else if roll < 0.73 {
-                CORNFLOWER
-            } else if roll < 0.87 {
-                OXEYE_DAISY
-            } else if roll < 0.95 {
-                SHORT_GRASS
-            } else {
-                FERN
-            }
-        }
-        BIOME_FOREST => {
-            if roll < 0.34 {
-                SHORT_GRASS
-            } else if roll < 0.52 {
-                FERN
-            } else if roll < 0.66 {
-                POPPY
-            } else if roll < 0.80 {
-                OXEYE_DAISY
-            } else if roll < 0.89 {
-                BROWN_MUSHROOM
-            } else if roll < 0.95 {
-                RED_MUSHROOM
-            } else {
-                FERN
-            }
-        }
-        BIOME_JUNGLE => {
-            if roll < 0.46 {
-                FERN
-            } else if roll < 0.78 {
-                SHORT_GRASS
-            } else if roll < 0.90 {
-                OXEYE_DAISY
-            } else {
-                RED_MUSHROOM
-            }
-        }
-        BIOME_SWAMP => {
-            if roll < 0.34 {
-                FERN
-            } else if roll < 0.52 {
-                RED_MUSHROOM
-            } else if roll < 0.68 {
-                BROWN_MUSHROOM
-            } else if roll < 0.94 {
-                SHORT_GRASS
-            } else {
-                CORNFLOWER
-            }
-        }
-        BIOME_TAIGA => {
-            if roll < 0.46 {
-                FERN
-            } else if roll < 0.85 {
-                SHORT_GRASS
-            } else {
-                BROWN_MUSHROOM
-            }
-        }
-        BIOME_SAVANNA => {
-            if roll < 0.60 {
-                SHORT_GRASS
-            } else if roll < 0.84 {
-                DEAD_BUSH
-            } else if roll < 0.93 {
-                DANDELION
-            } else {
-                POPPY
-            }
-        }
-        BIOME_DESERT => DEAD_BUSH,
-        BIOME_HIGHLANDS => SHORT_GRASS,
-        _ => AIR,
-    }
-}
+mod cover;
+pub(super) use cover::plant_ground_cover;
 
 pub(super) fn blocks_get(blocks: &[u8], x: i32, y: i32, z: i32) -> u8 {
     if x < 0 || z < 0 || y < 0 || x >= WORLD_X as i32 || z >= WORLD_Z as i32 || y >= WORLD_Y as i32

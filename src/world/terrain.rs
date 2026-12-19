@@ -1,6 +1,6 @@
 use crate::math::{mix, smoothstep, Perlin};
 
-use super::{SEA_LEVEL, WORLD_X};
+use super::{SEA_LEVEL, WORLD_X, WORLD_Z};
 
 struct LandShape {
     wx: f32,
@@ -54,6 +54,49 @@ impl NoiseSet {
     }
 
     pub(super) fn terrain(&self, x: f32, z: f32) -> TerrainSample {
+        let (base_height, land) = self.inherited_height(x, z);
+        let height = soften_shore_join(base_height);
+        self.surface_climate(x, z, height, land)
+    }
+
+    fn surface_climate(&self, x: f32, z: f32, height: f32, land: f32) -> TerrainSample {
+        // Bend the latitude bands on a regional scale, independent of the
+        // local warps that shape mountains and coastlines.
+        let half_z = (WORLD_Z as f32 - 1.0) * 0.5;
+        let band_shift = self
+            .temperature
+            .noise2(x * 0.00068 + 7.3, z * 0.00068 - 12.9)
+            * 0.090;
+        let latitude = ((z - half_z) / half_z + band_shift).abs();
+        let weather = self
+            .temperature
+            .noise2(x * 0.00118 - 13.0, z * 0.00118 + 18.7)
+            * 0.061;
+        let sea_temp = mix(0.45, -0.48, smoothstep(0.065, 1.0, latitude)) + weather;
+        let temp = sea_temp - elevation_cooling(height);
+
+        // Moisture has its own continuous regional field. Onshore moisture
+        // fades well before the interior; local rain shadows enter after erosion.
+        let inland = smoothstep(0.16, 0.86, land);
+        let region_humidity =
+            self.humidity
+                .fbm2(x * 0.00188 - 12.35, z * 0.00188 + 25.63, 3, 2.0, 0.46);
+        let regional_dryness = self.plate.noise2(x * 0.0027 + 4.2, z * 0.0027 - 6.7);
+        let humid =
+            region_humidity * 0.96 + regional_dryness * 0.078 + 0.023 + (1.0 - inland) * 0.084
+                - elevation_drying(height);
+
+        TerrainSample {
+            height,
+            temp,
+            humid,
+        }
+    }
+
+    // Keep the original (035916b) ridges, shelves, foothills and province
+    // shapes. These legacy climate fields select landforms (e.g. dunes and
+    // marsh basins) only: they must not decide which materials or flora grow.
+    fn inherited_height(&self, x: f32, z: f32) -> (f32, f32) {
         let half = (WORLD_X as f32 - 1.0) * 0.5;
         let nx = (x - half) / half;
         let nz = (z - half) / half;
@@ -99,11 +142,7 @@ impl NoiseSet {
         let shelf = smoothstep(-0.44, -0.015, land_raw);
         let ocean_floor = self.ocean_floor(wx, wz, continent, land, land_raw, shelf);
         if land <= 0.0 {
-            return TerrainSample {
-                height: ocean_floor,
-                temp: base_temp,
-                humid: (humid_noise * 0.96 - 0.03).clamp(-1.0, 1.0),
-            };
+            return (ocean_floor, land);
         }
 
         let rolling = self
@@ -143,16 +182,7 @@ impl NoiseSet {
         let uplift = self.mountain_uplift(wx, wz, plate, valley, land);
         let height =
             soft_height_ceiling(mix(ocean_floor, land_base + uplift, land)).clamp(4.0, 100.0);
-        let temp = (base_temp - (height - 26.0).max(0.0) * 0.0045).clamp(-1.0, 0.9);
-        let humid = (humid_noise * 0.98 + 0.05 - smoothstep(42.0, 84.0, height) * 0.15
-            + (land - 0.5) * 0.06)
-            .clamp(-1.0, 1.0);
-
-        TerrainSample {
-            height,
-            temp,
-            humid,
-        }
+        (height, land)
     }
     fn warped(&self, x: f32, z: f32) -> (f32, f32) {
         let warp_x = self.warp.noise2(x * 0.0017 + 11.3, z * 0.0017 - 7.1) * 105.0
@@ -316,6 +346,49 @@ pub(super) struct TerrainSample {
     pub(super) humid: f32,
 }
 
+impl TerrainSample {
+    pub(super) fn temperature_at(self, height: f32) -> f32 {
+        self.temp + elevation_cooling(self.height) - elevation_cooling(height)
+    }
+
+    pub(super) fn humidity_at(self, height: f32) -> f32 {
+        self.humid + elevation_drying(self.height) - elevation_drying(height)
+    }
+
+    pub(super) fn with_terrain_context(self, height: f32, rain_shadow: f32) -> Self {
+        Self {
+            height,
+            temp: self.temperature_at(height).clamp(-1.0, 0.9),
+            humid: (self.humidity_at(height) - rain_shadow.clamp(0.0, 1.0) * 0.16).clamp(-1.0, 1.0),
+        }
+    }
+}
+
+#[inline]
+fn elevation_cooling(height: f32) -> f32 {
+    (height - SEA_LEVEL as f32).max(0.0) * 0.0114
+}
+
+#[inline]
+fn elevation_drying(height: f32) -> f32 {
+    smoothstep(45.0, 84.0, height) * 0.064
+}
+
+// The shoreline stays in the same place, and the curve is the identity both
+// inland and offshore. Only the six-block band around sea level is touched
+// (maximum correction is about 0.36 block), not ridgelines or valley floors.
+#[inline]
+fn soften_shore_join(height: f32) -> f32 {
+    let offset = height - SEA_LEVEL as f32;
+    if offset.abs() >= 3.0 {
+        height
+    } else {
+        let t = offset / 3.0;
+        let taper = 1.0 - t * t;
+        height - offset * 0.42 * taper * taper
+    }
+}
+
 #[inline]
 pub(super) fn soft_height_ceiling(height: f32) -> f32 {
     const KNEE: f32 = 72.0;
@@ -326,3 +399,7 @@ pub(super) fn soft_height_ceiling(height: f32) -> f32 {
         KNEE + (LIMIT - KNEE) * (1.0 - (-(height - KNEE) / (LIMIT - KNEE)).exp())
     }
 }
+
+#[cfg(test)]
+#[path = "terrain/tests.rs"]
+mod tests;
