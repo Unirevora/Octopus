@@ -1,0 +1,4 @@
+[build]
+# Keep Cargo's compiler cache separate from packages, QA results, and private
+# builds. All repository tools use this directory as their standard build root.
+target-dir = "target/cargo"

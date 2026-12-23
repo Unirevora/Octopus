@@ -1,7 +1,7 @@
 """Compare real generated worlds and check pre-change saves without running the game.
 
 Usage: python -B tools/terrain_qa.py --reference 035916b
-Requires only Git, Python, and a working Rust/Cargo toolchain. Output is always a new target/qa/terrain-* folder.
+Requires only Git, Python, and a working Rust/Cargo toolchain. Output is always a new target/artifacts/qa/terrain-* folder.
 """
 import argparse
 from array import array
@@ -19,7 +19,8 @@ import tempfile
 import zipfile
 import zlib
 
-ROOT = Path(__file__).resolve().parents[1]
+from project_layout import QA, ROOT
+
 PROBE = r"""
 #![allow(dead_code, unused_imports)]
 mod block;
@@ -823,9 +824,9 @@ def main():
     if len(set(args.seeds)) != len(args.seeds) or any(not 0 <= seed < 2**64 for seed in args.seeds):
         parser.error("Seeds must be unique unsigned 64-bit integers")
     reference = git("rev-parse", "--verify", "--end-of-options", f"{args.reference}^{{commit}}").decode().strip()
-    base = ROOT / "target" / "qa"
+    base = QA
     if base.resolve() != base:
-        raise ValueError("Refusing a redirected target/qa output directory")
+        raise ValueError("Refusing a redirected target/artifacts/qa output directory")
     base.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="terrain-", dir=base))
     before, after = output / "before", output / "after"

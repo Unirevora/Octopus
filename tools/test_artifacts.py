@@ -8,9 +8,23 @@ from pathlib import Path
 from unittest.mock import patch
 
 import artifacts
+import project_layout
 
 
 class ArtifactTests(unittest.TestCase):
+    def test_layout_separates_builds_packages_qa_private_and_archive(self):
+        paths = project_layout.layout()
+        self.assertEqual(paths["cargo"], project_layout.ROOT / "target" / "cargo")
+        self.assertEqual(paths["packages"], project_layout.ROOT / "target" / "artifacts" / "packages")
+        self.assertEqual(paths["qa"], project_layout.ROOT / "target" / "artifacts" / "qa")
+        self.assertEqual(paths["private"], project_layout.ROOT / "target" / "private")
+        self.assertEqual(paths["archive"], project_layout.ROOT / "archive")
+
+    def test_inside_rejects_path_traversal(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaises(ValueError):
+                project_layout.inside(Path(scratch), "..", "outside")
+
     def test_package_is_separate_repeatable_and_license_is_included(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)

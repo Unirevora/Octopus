@@ -4,7 +4,7 @@ OCTOPUS · 深野的重要变更。日期均为 Asia/Shanghai；旧版可执行�
 
 ## 未发布
 
-- 统一构建目录：Cargo 缓存仍在 `target/`，临时截图与性能记录归 `target/qa/`，可分发快照归 `target/package/`。包附字体许可与校验和，同名不同内容不覆盖；旧 `dist/`、`legacy/` 不再用于构建。
+- 统一生成文件布局：Cargo 缓存归 `target/cargo/`，截图、性能记录和地形对照归 `target/artifacts/qa/`，可分发快照归 `target/artifacts/packages/`，私有材质构建归 `target/private/`。旧 `dist/`、`legacy/`、`target/release/`、`target/qa/` 和 `target/package/` 不再作为新产物入口；历史文件统一按 `archive/` 约定保存。
 - 回退到 1.1.2 前先备份；旧版不识别新增的方块 ID 或第 13 页及之后的快捷栏，即使存档没有放置新方块也可能因快捷栏页码被拒绝。
 - 优化天空、反射和阴影光线遍历。光线越过可能遮挡的最高位置后提前结束，保留视距、软阴影和抗锯齿采样。
 - 移除启动时自动删除旧版和尺寸不匹配存档的逻辑，保留原档与备份。设置写入使用独占创建的临时文件。
@@ -12,6 +12,7 @@ OCTOPUS · 深野的重要变更。日期均为 Asia/Shanghai；旧版可执行�
 - 修复自动保存失败后排队的手动保存一直显示“正在保存”、存档线程中断后无法重建基准，以及退出重试失败后 F10 失效的问题。
 - Windows 鼠标捕获绑定游戏终端，失焦时清空按键与连续编辑状态。终端初始化中途失败时也会尝试恢复界面。
 - 修正 `/fill` 清空区域时误增放置数量的问题，采掘和放置计数达到上限后不再溢出。
+- 修正文档中的 ANSI 转 PNG 命令、测试计数与历史归档表述；诊断命令固定禁用个人材质包。
 
 ## [1.1.2] - 2026-12-17
 
@@ -34,7 +35,7 @@ OCTOPUS · 深野的重要变更。日期均为 Asia/Shanghai；旧版可执行�
 - **UI 去重**：`screens.rs` 与 `overlays.rs` 重复的 `spans_width`/`draw_spans` 等绘制辅助收口到 `ui.rs`，视觉输出保持不变。
 - **unsafe 安全说明**：为渲染、并行线程池、音频、指针锁定、IME、终端与启动器中的 `unsafe` 块/函数补充 `// SAFETY:` 不变量注释。
 - **文档重构**：README 收敛为安装/操作/CLI/存档配置稳定指南；指令表移入 `docs/COMMANDS.md`，渲染性能与基准移入 `docs/PERFORMANCE.md`，模块/线程/存档架构移入 `docs/ARCHITECTURE.md`。
-- **CI 与仓库卫生**：新增 `.github/workflows/ci.yml`（Windows 格式 + Clippy + release 测试，Linux 编译 + Clippy）；`legacy/` 与 `dist/` 保留本地并加入 `.gitignore`。
+- **CI 与仓库卫生**：新增 `.github/workflows/ci.yml`（Windows 格式 + Clippy + release 测试，Linux 编译 + Clippy）；停用 `legacy/` 与 `dist/`，历史归档统一记录在 `archive/`。
 
 ## [1.1.0] - 2026-12-17
 
@@ -107,14 +108,14 @@ OCTOPUS · 深野的重要变更。日期均为 Asia/Shanghai；旧版可执行�
 
 ## 历史文件对照
 
-以下路径是整理前的本地位置，仅用于识别外部归档，不是新构建输出。
+下表给出历史文件在当前归档约定中的目标位置与整理前旧路径，仅用于识别外部归档，不是新构建输出。当前仓库不附带这些旧二进制/源码快照；`archive/releases/` 与 `archive/source/` 为空时，表中路径仅表示归档命名约定。
 
-| 原路径 | 对应版本与时间点 |
+| 归档路径（括号内为旧路径） | 对应版本与时间点 |
 | --- | --- |
-| `dist/OCTOPUS-1.0.0.exe` | 1.0.0：项目审查修复前（原 `before-review`） |
-| `dist/OCTOPUS-1.0.1.exe` | 1.0.1：审查/存档安全修复后、P0/HUD 前（原 `before-p0`） |
-| `dist/OCTOPUS-1.0.2.exe` | 1.0.2：P0/HUD 后、光照/水体/阴影/AA 前（原 `before-lighting`） |
-| `dist/OCTOPUS-1.0.3.exe` | 1.0.3：光照/水体/阴影/AA 后、时间累积/折射前（原 `before-detail`） |
-| `legacy/pre-1.1.0/{block,texture,world}.rs` | 1.1.0 世界升级前的旧源码快照，仅作追溯保留 |
-| `dist/OCTOPUS.exe` | 上次正式版 1.1.2 |
-| `dist/OCTOPUS.before-audit-20261218.exe`、`dist/OCTOPUS.before-render-20261218.exe` | 1.1.2 后续审查与渲染改动前分别保留的本地快照 |
+| `archive/releases/OCTOPUS-1.0.0.exe`（原 `dist/OCTOPUS-1.0.0.exe`） | 1.0.0：项目审查修复前（原 `before-review`） |
+| `archive/releases/OCTOPUS-1.0.1.exe`（原 `dist/OCTOPUS-1.0.1.exe`） | 1.0.1：审查/存档安全修复后、P0/HUD 前（原 `before-p0`） |
+| `archive/releases/OCTOPUS-1.0.2.exe`（原 `dist/OCTOPUS-1.0.2.exe`） | 1.0.2：P0/HUD 后、光照/水体/阴影/AA 前（原 `before-lighting`） |
+| `archive/releases/OCTOPUS-1.0.3.exe`（原 `dist/OCTOPUS-1.0.3.exe`） | 1.0.3：光照/水体/阴影/AA 后、时间累积/折射前（原 `before-detail`） |
+| `archive/source/pre-1.1.0/{block,texture,world}.rs`（原 `legacy/pre-1.1.0/...`） | 1.1.0 世界升级前的旧源码快照，仅作追溯保留 |
+| `archive/releases/OCTOPUS.exe`（原 `dist/OCTOPUS.exe`） | 上次正式版 1.1.2 |
+| `archive/releases/OCTOPUS.before-audit-20261218.exe`、`archive/releases/OCTOPUS.before-render-20261218.exe`（原 `dist/...`） | 1.1.2 后续审查与渲染改动前分别保留的本地快照 |

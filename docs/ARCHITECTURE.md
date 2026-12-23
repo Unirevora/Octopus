@@ -63,10 +63,25 @@
 - Windows 专属逻辑用 `#[cfg(target_os = "windows")]` 隔离；非 Windows 平台保留无音频、无指针锁定的安全回退实现。
 - 保持 `panic = "unwind"`：`TerminalGuard` 依赖 Drop 恢复终端，WorkerPool 依赖 `catch_unwind` 传播并收集工作线程 panic。
 
+## 生成文件布局
+
+仓库把自动生成内容按生命周期分开，避免把旧包、实验结果和当前构建互相覆盖：
+
+| 路径 | 责任 | 入口 |
+| --- | --- | --- |
+| `target/cargo/` | Cargo 的标准缓存和可执行文件 | `cargo build`、`cargo run` |
+| `target/artifacts/packages/` | 本地 Windows 快照包 | `python tools/artifacts.py package` |
+| `target/artifacts/qa/` | 截图、基准和地形对照 | `python tools/artifacts.py capture`、`tools/terrain_qa.py` |
+| `target/private/` | 本机材质构建，禁止进入分发包 | `tools/private_minecraft.py` |
+| `target/cargo/legacy/`、`target/artifacts/qa/legacy-runs/` | 整理前已有的缓存和实验快照 | 只读追溯 |
+| `archive/releases/`、`archive/source/` | 手工保存的历史版本 | 见 [`archive/README.md`](../archive/README.md) |
+
+`dist/`、`legacy/`、`target/release/`、`target/qa/` 和 `target/package/` 是迁移前路径，不再作为新产物入口。已有内容不会被构建脚本自动删除。
+
 ## 测试、格式化与 CI
 
 - `cargo fmt --check`：全仓库格式检查。
 - `cargo clippy --all-targets -- -D warnings`：静态检查门禁，清理冗余条件、冗余转换、参数过多等历史警告。
-- `cargo test --release`：188 项通过、2 项系统设备测试按设计忽略，覆盖世界生成、存档往返/损坏拒绝、后台增量保存、渲染逐位一致、指令、UI、JSONC 终端配置、材质包等；固定种子地形哈希与全纹理像素哈希用于防止重构回归。
-- `.github/workflows/ci.yml`：Windows 运行格式、Clippy 与 release 测试；Linux 运行格式、编译与 Clippy 检查。
+- `cargo test --release`：237 项通过、3 项按设计忽略（音频设备、字体注册表与手动网格基准），覆盖世界生成、存档往返/损坏拒绝、后台增量保存、渲染逐位一致、指令、UI、JSONC 终端配置、材质包等；固定种子地形哈希与全纹理像素哈希用于防止重构回归。
+- `.github/workflows/ci.yml`：Windows 运行格式、Clippy 与 release 测试；Linux 运行编译与 Clippy 检查。
 - Cargo 构建、临时 QA 产物和分发包分区存放于 `target/`。目录约定及复测、打包方法见 [构建与打包](BUILD.md)。

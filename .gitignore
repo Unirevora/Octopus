@@ -1,10 +1,16 @@
-# Cargo builds, packages and local QA artifacts.
+# Cargo builds and generated local artifacts.
 /target/
 
 # Runtime data when no per-user data directory is available.
 /.octopus/
 
-# Pre-cleanup paths only: do not track restored archives.
+# Historical material has one explicit home. Keep its contents out of Git.
+/archive/releases/*
+/archive/source/*
+!/archive/releases/.gitkeep
+!/archive/source/.gitkeep
+
+# Pre-cleanup paths only: do not track restored archives in retired locations.
 /dist/
 /legacy/
 

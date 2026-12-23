@@ -42,7 +42,7 @@ OCTOPUS 是一个纯终端体素沙盒：默认使用无圆点的实心八分格
 python tools/artifacts.py package
 ```
 
-双击脚本打印目录下的 `OCTOPUS.exe`。也可用 `cargo build --release --locked`，直接运行常规构建 `target\release\octopus.exe`。
+双击脚本打印目录下的 `OCTOPUS.exe`。也可用 `cargo build --release --locked`，直接运行常规构建 `target\cargo\release\octopus.exe`。
 
 `OCTOPUS.exe` 可复制到任意目录单独运行。无参数双击会检查并安装内嵌字体、更新 `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts`、维护 OCTOPUS 专用 Windows Terminal 配置（仅影响 OCTOPUS profile，不会改默认字体），再以 `wt.exe -w -1 --maximized new-tab --profile OCTOPUS` 启动。已有终端中带参数运行会直接在当前终端执行，不触发自动启动器。
 

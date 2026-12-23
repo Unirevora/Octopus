@@ -13,8 +13,8 @@ import sys
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-TARGET = ROOT / "target"
+from project_layout import CARGO_TARGET, PACKAGES, QA, ROOT, inside, layout
+
 FONTS = ROOT / "assets" / "fonts"
 PRIVATE_ATLAS_MARKER = b"OCTOPUS_PRIVATE_MINECRAFT_TEXTURES_V1\0"
 SCENES = {
@@ -37,11 +37,8 @@ def sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def project_output(*parts: str) -> Path:
-    path = TARGET.joinpath(*parts)
-    if not path.resolve().is_relative_to(TARGET):
-        raise ValueError(f"Refusing output outside the repository target: {path}")
-    return path
+def project_output(root: Path, *parts: str) -> Path:
+    return inside(root, *parts)
 
 
 def build_executable() -> Path:
@@ -52,7 +49,7 @@ def build_executable() -> Path:
     result = subprocess.run(
         [
             "cargo", "build", "--locked", "--release", "--bin", "octopus",
-            "--target-dir", str(project_output()), "--message-format=json-render-diagnostics",
+            "--target-dir", str(CARGO_TARGET), "--message-format=json-render-diagnostics",
         ],
         cwd=ROOT,
         env=child_env,
@@ -71,9 +68,9 @@ def build_executable() -> Path:
     if len(binaries) != 1:
         raise RuntimeError(f"Cargo reported {len(binaries)} Octopus executables")
     executable = Path(binaries[0]).resolve(strict=True)
-    if not executable.is_relative_to(TARGET.resolve()):
-        raise RuntimeError("Cargo reported an executable outside the repository target")
-    if executable.is_relative_to(project_output("private").resolve()):
+    if not executable.is_relative_to(CARGO_TARGET.resolve()):
+        raise RuntimeError("Cargo reported an executable outside target/cargo")
+    if executable.is_relative_to(inside(ROOT / "target", "private").resolve()):
         raise RuntimeError("Refusing to package a private build")
     return executable
 
@@ -153,7 +150,7 @@ def capture_scenes(args: argparse.Namespace) -> Path:
         raise RuntimeError("Screenshot capture requires Pillow (python -m pip install Pillow)")
     if not 80 <= args.cols <= 500 or not 24 <= args.rows <= 180:
         raise ValueError("Use 80-500 columns and 24-180 rows")
-    output = project_output("qa", "screenshots", f"capture-{run}")
+    output = project_output(QA, "screenshots", f"capture-{run}")
     if output.exists():
         raise FileExistsError(f"{output} already exists; choose a new --run name")
     exe = build_executable()
@@ -186,7 +183,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("package", help="package the local Windows executable, without publishing")
-    capture = commands.add_parser("capture", help="save ANSI and PNG scenes under target/qa")
+    commands.add_parser("paths", help="print the canonical generated-file locations")
+    capture = commands.add_parser("capture", help="save ANSI and PNG scenes under target/artifacts/qa")
     capture.add_argument("--run", required=True, help="name of this new screenshot run")
     capture.add_argument("--scene", action="append", choices=SCENES)
     capture.add_argument("--seed", default="100")
@@ -204,7 +202,10 @@ def main() -> int:
             label, number = version.split(maxsplit=1)
             if label != "octopus":
                 raise RuntimeError("Unexpected binary version output")
-            print(write_windows_package(project_output("package"), exe.read_bytes(), number, FONTS))
+            print(write_windows_package(PACKAGES, exe.read_bytes(), number, FONTS))
+        elif args.command == "paths":
+            for name, path in layout().items():
+                print(f"{name}={path}")
         else:
             print(capture_scenes(args))
         return 0

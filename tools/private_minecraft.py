@@ -16,8 +16,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-PRIVATE = ROOT / "target" / "private"
+from project_layout import PRIVATE, ROOT
+
 PNG_PREFIX = "assets/minecraft/textures/block/"
 FILENAME = re.compile(r"[a-z0-9_]+\.png")
 VERSION = re.compile(r"[A-Za-z0-9._+-]{1,64}")

@@ -66,17 +66,17 @@
 
 网格时间包含分配、位图、列高和瓦片顶高的构建，不包含世界生成本身。整帧数据是每版 4 轮 × 240 帧后，各轮分位数的中位数；包含光追、字形、HUD 和 ANSI 编码，不含真实终端写入。傍晚场景 P50 几乎未变，正午场景 P95 有波动，因此不把网格构建的 17.8% 降幅解读为同等帧率提升。对种子 100、42、2026 的 320×180 像素导出分别比对，性能改动前后均逐字节相同。
 
-复测：`cargo test --release benchmark_grid_build -- --ignored --nocapture --test-threads=1`；整帧使用 `target\release\octopus.exe --benchmark 240 --no-save --cols 160 --rows 45 --threads 12 --glyphs octant --texture-pack none --seed 100 --time 12`，第二组改为 `--seed 42 --time 17`。
+复测：`cargo test --release benchmark_grid_build -- --ignored --nocapture --test-threads=1`；整帧使用 `target\cargo\release\octopus.exe --benchmark 240 --no-save --cols 160 --rows 45 --threads 12 --glyphs octant --texture-pack none --seed 100 --time 12`，第二组改为 `--seed 42 --time 17`。
 
 ## 测量与诊断
 
 ```powershell
 # 无界面整帧基准（默认 30 帧，不含终端输出）
-target\release\octopus.exe --benchmark --no-save --cols 160 --rows 45 --seed 100
+target\cargo\release\octopus.exe --benchmark --no-save --texture-pack none --cols 160 --rows 45 --seed 100
 
 # 导出单帧 ANSI 后转 PNG（需 Pillow）
-target\release\octopus.exe --render-ansi frame.ansi --cols 160 --rows 45
-python tools\ansi_to_png.py frame.ansi frame.png
+target\cargo\release\octopus.exe --render-ansi target/artifacts/qa/frame.ansi --no-save --texture-pack none --cols 160 --rows 45
+python tools\ansi_to_png.py -i target/artifacts/qa/frame.ansi -o target/artifacts/qa/frame.png --cols 160 --rows 45
 ```
 
 实时运行时可设置环境变量获得统计：
