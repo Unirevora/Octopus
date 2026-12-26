@@ -11,100 +11,64 @@ pub const BIOME_SAVANNA: u8 = 9;
 pub const BIOME_JUNGLE: u8 = 10;
 pub const BIOME_SWAMP: u8 = 11;
 pub const BIOME_TAIGA: u8 = 12;
+pub const BIOME_BADLANDS: u8 = 13;
+pub const BIOME_BIRCH_FOREST: u8 = 14;
+pub const BIOME_MANGROVE: u8 = 15;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BiomeInfo {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub id: u8,
     pub zh: &'static str,
-    #[allow(dead_code)]
-    pub en: &'static str,
 }
 
 pub fn biome_info(id: u8) -> BiomeInfo {
-    let (zh, en) = match id {
-        BIOME_FROZEN_OCEAN => ("冰封海", "FROZEN SEA"),
-        BIOME_BEACH => ("沙岸", "SHORELINE"),
-        BIOME_DESERT => ("赤沙荒漠", "DUNES"),
-        BIOME_MEADOWS => ("青野", "MEADOWS"),
-        BIOME_FOREST => ("林海", "WOODLAND"),
-        BIOME_SNOWLANDS => ("雪岭", "SNOWLANDS"),
-        BIOME_HIGHLANDS => ("云峰", "HIGHLANDS"),
-        BIOME_RIVER => ("河谷", "RIVER VALLEY"),
-        BIOME_SAVANNA => ("稀树草原", "SAVANNA"),
-        BIOME_JUNGLE => ("热带雨林", "JUNGLE"),
-        BIOME_SWAMP => ("沼泽", "SWAMP"),
-        BIOME_TAIGA => ("针叶林", "TAIGA"),
-        _ => ("碧海", "OPEN OCEAN"),
+    let zh = match id {
+        BIOME_FROZEN_OCEAN => "冰封海",
+        BIOME_BEACH => "沙岸",
+        BIOME_DESERT => "赤沙荒漠",
+        BIOME_MEADOWS => "青野",
+        BIOME_FOREST => "林海",
+        BIOME_SNOWLANDS => "雪岭",
+        BIOME_HIGHLANDS => "云峰",
+        BIOME_RIVER => "河谷",
+        BIOME_SAVANNA => "稀树草原",
+        BIOME_JUNGLE => "热带雨林",
+        BIOME_SWAMP => "沼泽",
+        BIOME_TAIGA => "针叶林",
+        BIOME_BADLANDS => "赤陶台地",
+        BIOME_BIRCH_FOREST => "白桦林",
+        BIOME_MANGROVE => "红树林",
+        _ => "碧海",
     };
-    BiomeInfo { id, zh, en }
+    BiomeInfo {
+        #[cfg(test)]
+        id,
+        zh,
+    }
 }
 
-// Temperature already includes the lapse with altitude. Applying a separate
-// fixed-height snowline here would put snow beside warm lowland biomes.
-#[inline]
-pub(super) fn is_cold(temp: f32) -> bool {
-    temp <= -0.32
-}
+pub(super) const RIVER_BIOME_THRESHOLD: f32 = 0.55;
 
-#[inline]
-pub(super) fn is_freezing(temp: f32) -> bool {
-    temp <= -0.28
-}
-
-#[inline]
-pub(super) fn is_dry(temp: f32, humid: f32, height: f32) -> bool {
-    temp > 0.18 && humid < -0.087 && height < 62.0
-}
-
-pub(super) fn climate_biome(height: f32, temp: f32, humid: f32, river: f32) -> u8 {
+pub(super) fn region(y: i32, climate: super::weather::Climate, river: bool) -> u8 {
     use super::SEA_LEVEL;
-    if river > 0.55 {
-        return BIOME_RIVER;
-    }
-    if height < SEA_LEVEL as f32 {
-        return if is_freezing(temp) {
-            BIOME_FROZEN_OCEAN
-        } else {
-            BIOME_OCEAN
-        };
-    }
-    if height <= (SEA_LEVEL + 2) as f32 {
-        if is_dry(temp, humid, height) {
-            return BIOME_DESERT;
-        }
-        if is_cold(temp) {
-            return BIOME_SNOWLANDS;
-        }
-        if temp > -0.05 && temp < 0.22 && humid > 0.16 {
-            return BIOME_SWAMP;
-        }
-        return BIOME_BEACH;
-    }
-    if height >= 72.0 {
-        return BIOME_HIGHLANDS;
-    }
-    if is_cold(temp) {
-        return BIOME_SNOWLANDS;
-    }
-    if temp < -0.13 {
-        return BIOME_TAIGA;
-    }
-    if is_dry(temp, humid, height) {
-        return BIOME_DESERT;
-    }
-    if temp > 0.22 && humid >= 0.135 && height < 56.0 {
-        return BIOME_JUNGLE;
-    }
-    if temp > 0.085 && humid < 0.055 {
-        return BIOME_SAVANNA;
-    }
-    if temp > -0.075 && temp < 0.25 && humid > 0.153 && height < 43.0 {
-        return BIOME_SWAMP;
-    }
-    if humid > 0.055 {
-        BIOME_FOREST
-    } else {
-        BIOME_MEADOWS
+    let super::weather::Climate { temp, humid } = climate;
+    match () {
+        _ if river => BIOME_RIVER,
+        _ if y < SEA_LEVEL && temp < -0.34 => BIOME_FROZEN_OCEAN,
+        _ if y < SEA_LEVEL => BIOME_OCEAN,
+        _ if y >= 74 => BIOME_HIGHLANDS,
+        _ if temp < -0.36 => BIOME_SNOWLANDS,
+        _ if y <= SEA_LEVEL + 6 && humid > 0.21 && temp > 0.30 => BIOME_MANGROVE,
+        _ if y <= SEA_LEVEL + 1 => BIOME_BEACH,
+        _ if temp < -0.16 => BIOME_TAIGA,
+        _ if temp > 0.21 && humid < -0.10 && y >= 30 => BIOME_BADLANDS,
+        _ if temp > 0.21 && humid < -0.10 => BIOME_DESERT,
+        _ if temp > 0.18 && humid < 0.038 => BIOME_SAVANNA,
+        _ if temp > 0.33 && humid > 0.21 => BIOME_JUNGLE,
+        _ if y <= SEA_LEVEL + 9 && temp > -0.05 && humid > 0.15 => BIOME_SWAMP,
+        _ if humid > 0.085 && temp < 0.018 => BIOME_BIRCH_FOREST,
+        _ if humid > 0.085 => BIOME_FOREST,
+        _ => BIOME_MEADOWS,
     }
 }

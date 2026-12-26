@@ -118,6 +118,7 @@ impl LightOrigin {
 }
 
 pub(super) fn light_visibility(
+    world: &World,
     grids: &WorldGrids,
     origin: &LightOrigin,
     ray: &LightRay,
@@ -163,7 +164,11 @@ pub(super) fn light_visibility(
     let mut tile_top = tile_top_at(tiles, tx, tz);
     let mut col_top = column_top_at(tops, x, z);
     let mut visibility = 1.0;
-    let bounded = grids.shadow_rise != 0 && ray.rise >= grids.shadow_rise;
+    let [dx, dz] = grids.shadow_direction;
+    let bounded = grids.shadow_rise != 0
+        && ray.rise >= grids.shadow_rise
+        && step_x * dx >= 0
+        && step_z * dz >= 0;
     loop {
         if y >= crate::world::WORLD_Y as i32 {
             if step_y >= 0 {
@@ -230,7 +235,25 @@ pub(super) fn light_visibility(
             let byte = unsafe { *classes.get_unchecked(cell >> 2) };
             let class = (byte >> ((cell & 3) << 1)) & 3;
             if class != LIGHT_TRANSPARENT {
-                if class == LIGHT_FOLIAGE {
+                if class == LIGHT_SHAPED {
+                    let id = world.get(x, y, z);
+                    let local = Vec3::new(
+                        (origin.x - x) as f32 + origin.lo_x,
+                        (origin.y - y) as f32 + origin.lo_y,
+                        (origin.z - z) as f32 + origin.lo_z,
+                    );
+                    if let Some(hit) = model_surface(world, (x, y, z), id, local, ray.dir, max_dist)
+                    {
+                        if !matches!(shape(id), Shape::Door | Shape::Trapdoor) {
+                            return 0.0;
+                        }
+                        let p = local + ray.dir * hit.dist;
+                        let (face, u, v) = hit_face(hit.axis, hit.sign, p, 0, 0, 0);
+                        if texture::sample(id, face, u, v, x, y, z).alpha >= 0.5 {
+                            return 0.0;
+                        }
+                    }
+                } else if class == LIGHT_FOLIAGE {
                     visibility *= 0.43;
                     if visibility < 0.025 {
                         return 0.0;
@@ -320,26 +343,22 @@ pub(super) fn light_disc(dir: Vec3, phase: f32) -> [Vec3; 12] {
 }
 
 pub(super) fn shadow_visibility(env: &TraceEnv, origin: Vec3, normal: Vec3) -> f32 {
-    let light_origin = LightOrigin::new(origin);
-    let mut sum = 0.0;
-    for (i, &ray) in env.light_samples.iter().enumerate() {
-        if normal.dot(ray.dir) > 0.0 {
-            sum += light_visibility(env.grids, &light_origin, &ray, 76.0);
-        }
-        if i == 3 && (sum == 0.0 || sum == 4.0) {
-            return sum * 0.25;
-        }
-    }
-    sum / env.light_samples.len() as f32
+    sample_disc(env, origin, |ray| normal.dot(ray.dir) > 0.0)
 }
 
-// Thin crossed-plant planes receive light from either side; do not cull sun
-// samples using their camera-facing plane normal.
+// A crossed plant plane is lit on both sides.
 pub(super) fn shadow_visibility_both_sides(env: &TraceEnv, origin: Vec3) -> f32 {
+    sample_disc(env, origin, |_| true)
+}
+
+#[inline]
+fn sample_disc(env: &TraceEnv, origin: Vec3, faces_light: impl Fn(&LightRay) -> bool) -> f32 {
     let light_origin = LightOrigin::new(origin);
     let mut sum = 0.0;
-    for (i, &ray) in env.light_samples.iter().enumerate() {
-        sum += light_visibility(env.grids, &light_origin, &ray, 76.0);
+    for (i, ray) in env.light_samples.iter().enumerate() {
+        if faces_light(ray) {
+            sum += light_visibility(env.world, env.grids, &light_origin, ray, 76.0);
+        }
         if i == 3 && (sum == 0.0 || sum == 4.0) {
             return sum * 0.25;
         }
@@ -363,7 +382,7 @@ pub(super) fn shafts(env: &TraceEnv, origin: Vec3, dir: Vec3, distance: f32) -> 
         }
         let p = origin + dir * (start + len * 0.5);
         let light_origin = LightOrigin::new(p);
-        lit += len * light_visibility(env.grids, &light_origin, &env.sun_ray, 54.0)
+        lit += len * light_visibility(env.world, env.grids, &light_origin, &env.sun_ray, 54.0)
             / (1.0 + start * 0.055);
         start = end;
     }

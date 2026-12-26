@@ -48,6 +48,16 @@ class ArtifactTests(unittest.TestCase):
                 self.assertEqual(outer.read("OCTOPUS.exe"), binary)
                 self.assertEqual(outer.read("FONT-OFL.txt"), b"Font license")
             self.assertEqual(artifacts.write_windows_package(root / "output", bytes(binary), "1.2.3", font_dir), out)
+            release = artifacts.write_windows_package(
+                root / "output", bytes(binary), "1.2.3", font_dir, release=True
+            )
+            self.assertNotEqual(release, out)
+            filename = "octopus-1.2.3-windows-x64.zip"
+            self.assertEqual((release / filename).read_bytes(), packed)
+            self.assertEqual(
+                (release / f"{filename}.sha256").read_bytes(),
+                f"{artifacts.sha256(packed)}  {filename}\n".encode("ascii"),
+            )
             (out / "OCTOPUS.exe").write_bytes(b"modified file")
             with self.assertRaisesRegex(FileExistsError, "already exists"):
                 artifacts.write_windows_package(root / "output", bytes(binary), "1.2.3", font_dir)

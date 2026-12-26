@@ -1,12 +1,13 @@
 use std::fs;
 use std::io::{self, Write};
 
-use super::save::{fnv1a32, replace_file};
+use super::save::{decode_save_blocks, encode_save_blocks, fnv1a32, replace_file};
 use super::*;
 
 #[test]
 fn world_generation_is_deterministic_and_has_a_good_spawn() {
-    let a = World::generate(DEFAULT_SEED);
+    // Exercise an independent serial pass, bypassing the test-only seed cache.
+    let a = World::generate_uncached(DEFAULT_SEED, 1);
     let first_hash = fnv1a32(&a.blocks);
     drop(a);
     let world = World::generate(DEFAULT_SEED);
@@ -26,6 +27,9 @@ fn world_generation_is_deterministic_and_has_a_good_spawn() {
         world.biome_at(spawn.pos.x, spawn.pos.z).id,
         BIOME_MEADOWS
             | BIOME_FOREST
+            | BIOME_BIRCH_FOREST
+            | BIOME_BADLANDS
+            | BIOME_MANGROVE
             | BIOME_BEACH
             | BIOME_SNOWLANDS
             | BIOME_DESERT
@@ -83,20 +87,23 @@ fn failed_replace_preserves_original_and_cleans_up_partial_write() {
 
 #[test]
 fn save_and_load_round_trip_and_detect_corruption() {
-    let mut blocks = vec![AIR; WORLD_X * WORLD_Y * WORLD_Z];
-    blocks[index(80, 0, 80)] = BEDROCK;
-    blocks[index(80, 50, 80)] = PLANKS;
-    blocks[index(81, 50, 80)] = BRICK;
-    let world = World {
-        seed: 555,
-        blocks,
-        revision: 0,
-        noises: NoiseSet::new(555),
-        rivers: vec![0.0; WORLD_X * WORLD_Z],
-        rain_shadow: Vec::new(),
-        edits: Vec::new(),
-        edit_floor: 0,
-    };
+    let mut world = World::from_parts(555, vec![0; WORLD_X * WORLD_Y * WORLD_Z]).unwrap();
+    world.set(80, 0, 80, BEDROCK);
+    world.set(80, 50, 80, PLANKS);
+    world.set(81, 50, 80, BRICK);
+    world.set(82, 50, 80, LAST_BLOCK_ID);
+    world.set(83, 50, 80, 255);
+    world.set(84, 50, 80, ICE);
+    world.set(84, 51, 80, ICE);
+    world.set(84, 52, 80, SNOW);
+    world.set(85, 50, 80, WATER);
+    world.set(85, 51, 80, ICE);
+    world.rain_shadow = vec![0.25; SHADOW_CELLS];
+    world.rivers[80 * WORLD_X + 86] = 0.81;
+    let revision = world.revision();
+    assert!(!world.set(83, 50, 80, EMPTY_SLOT));
+    assert!(world.set(83, 50, 80, 255));
+    assert_eq!(world.revision(), revision);
     let meta = SaveMeta {
         player_pos: Vec3::new(80.25, 51.0, 81.5),
         yaw: 1.25,
@@ -104,7 +111,17 @@ fn save_and_load_round_trip_and_detect_corruption() {
         flying: true,
         hour: 18.5,
         time_frozen: true,
-        page: 1,
+        hotbar: [
+            Some(PLANKS),
+            None,
+            Some(255),
+            None,
+            Some(LAST_BLOCK_ID),
+            None,
+            None,
+            None,
+            None,
+        ],
         slot: 4,
         mined: 12,
         placed: 7,
@@ -120,10 +137,22 @@ fn save_and_load_round_trip_and_detect_corruption() {
         world.blocks.len()
     );
     let (loaded, loaded_meta) = load_world(&path).unwrap();
-    assert_eq!(loaded.blocks, world.blocks);
+    assert_eq!(loaded.blocks_raw(), world.blocks_raw());
     assert_eq!(loaded.seed, world.seed);
     assert_eq!(loaded.get(80, 50, 80), PLANKS);
     assert_eq!(loaded.get(81, 50, 80), BRICK);
+    assert_eq!(loaded.get(82, 50, 80), LAST_BLOCK_ID);
+    assert_eq!(loaded.get(83, 50, 80), 255);
+    assert_eq!(loaded.rivers[80 * WORLD_X + 84], 0.0);
+    assert_eq!(
+        loaded.rivers[80 * WORLD_X + 85],
+        0.0,
+        "player water does not change climate"
+    );
+    assert_eq!(loaded.rivers[80 * WORLD_X + 86], 1.0);
+    assert_eq!(loaded.rain_shadow, world.rain_shadow);
+    assert_eq!(loaded_meta.hotbar, meta.hotbar);
+    assert_eq!(loaded_meta.slot, meta.slot);
     assert_eq!(loaded_meta.player_pos, meta.player_pos);
     assert_eq!(loaded_meta.hour, meta.hour);
     assert_eq!(loaded_meta.mined, 12);
@@ -136,6 +165,15 @@ fn save_and_load_round_trip_and_detect_corruption() {
     let corrupt = path.with_extension("corrupt");
     fs::write(&corrupt, extra).unwrap();
     assert!(load_world(&corrupt).is_err());
+    // A valid checksum must not make technical or unknown hotbar entries legal.
+    let first_slot = raw.len() - 4 - 24 - 1 - 18;
+    for id in [AIR, WATER, BEDROCK, BLOCK_COUNT] {
+        let mut invalid = raw[..raw.len() - 4].to_vec();
+        invalid[first_slot..first_slot + 2].copy_from_slice(&id.to_le_bytes());
+        invalid.extend_from_slice(&fnv1a32(&invalid).to_le_bytes());
+        fs::write(&corrupt, invalid).unwrap();
+        assert!(load_world(&corrupt).is_err());
+    }
     let mid = raw.len() / 2;
     raw[mid] ^= 0x40;
     fs::write(&corrupt, raw).unwrap();
@@ -156,6 +194,7 @@ fn expanded_world_has_ores_and_wood_variants() {
     let mut elevated_water = false;
     let mut tallest = 0;
     for (cell, &id) in world.blocks.iter().enumerate() {
+        let id = id as BlockId;
         counts[id as usize] += 1;
         let y = cell >> Y_STRIDE_SHIFT;
         if (id == WATER || id == ICE) && y > SEA_LEVEL as usize {
@@ -184,6 +223,14 @@ fn expanded_world_has_ores_and_wood_variants() {
         );
     }
     for block in [
+        DEEPSLATE,
+        GRANITE,
+        TUFF,
+        ANDESITE,
+        DIORITE,
+        CALCITE,
+        BASALT,
+        PACKED_MUD,
         PODZOL,
         GRAVEL,
         CLAY,
@@ -200,6 +247,11 @@ fn expanded_world_has_ores_and_wood_variants() {
         ACACIA_LEAVES,
         DARK_OAK_LOG,
         DARK_OAK_LEAVES,
+        MANGROVE_LOG,
+        BLACKSTONE,
+        SMOOTH_BASALT,
+        AMETHYST_BLOCK,
+        GLOWSTONE,
         SHORT_GRASS,
         FERN,
         POPPY,
@@ -215,272 +267,74 @@ fn expanded_world_has_ores_and_wood_variants() {
             "block {block} should generate naturally"
         );
     }
-    let mut river_samples = 0;
-    let mut highlands = 0;
-    let mut river_merges = 0;
-    let mut highland_samples = 0;
     let mut biome_counts = [0usize; 16];
-    for z in (32..WORLD_Z - 32).step_by(32) {
-        for x in (32..WORLD_X - 32).step_by(32) {
-            let sample = world.noises.terrain(x as f32 + 0.5, z as f32 + 0.5);
-            if world.rivers[z * WORLD_X + x] > 0.35 {
-                river_merges += 1;
-            }
-            if sample.height > 55.0 {
-                highland_samples += 1;
-            }
+    for z in (32..WORLD_Z - 32).step_by(16) {
+        for x in (32..WORLD_X - 32).step_by(16) {
             let biome = world.biome_at(x as f32 + 0.5, z as f32 + 0.5).id;
             biome_counts[biome as usize] += 1;
-            match biome {
-                BIOME_RIVER => river_samples += 1,
-                BIOME_HIGHLANDS => highlands += 1,
-                _ => {}
-            }
         }
     }
     assert!(
-        river_samples > 0,
-        "the world should contain river valleys (river={river_samples}, merged={river_merges})"
+        biome_counts.iter().all(|&n| n > 0),
+        "default seed biome counts {biome_counts:?}"
     );
-    assert!(
-            highlands > 0,
-            "the world should contain high mountain terrain (biomes={highlands}, samples={highland_samples}, tallest={tallest})"
-        );
-    assert!(
-        tallest > 62,
-        "large mountain ranges should reach above the old height ceiling, got {tallest}"
-    );
-    let land_biomes = [
-        BIOME_BEACH,
-        BIOME_DESERT,
-        BIOME_MEADOWS,
-        BIOME_FOREST,
-        BIOME_SNOWLANDS,
-        BIOME_HIGHLANDS,
-        BIOME_SAVANNA,
-        BIOME_JUNGLE,
-        BIOME_SWAMP,
-        BIOME_TAIGA,
-    ]
-    .iter()
-    .filter(|&&biome| biome_counts[biome as usize] > 0)
-    .count();
-    assert!(
-        land_biomes >= 5,
-        "the 2048 world should contain several distinct biomes, got {biome_counts:?}"
-    );
-    let spawn = world.find_spawn();
-    assert!(spawn.pos.x > 16.0 && spawn.pos.x < WORLD_X as f32 - 16.0);
-    assert!(spawn.pos.z > 16.0 && spawn.pos.z < WORLD_Z as f32 - 16.0);
 }
 
 #[test]
-fn river_network_drains_to_sea_and_has_level_channel_beds() {
-    let mut heights = vec![0i32; WORLD_X * WORLD_Z];
-    let half = (WORLD_X as f32 - 1.0) * 0.5;
-    for z in 0..WORLD_Z {
-        for x in 0..WORLD_X {
-            let fx = x as f32;
-            let fz = z as f32;
-            let nx = (fx - half) / half;
-            let nz = (fz - half) / half;
-            let radial = (nx * nx + nz * nz).sqrt();
-            let edge = x < 48 || z < 48 || x >= WORLD_X - 48 || z >= WORLD_Z - 48;
-            heights[z * WORLD_X + x] = if edge || radial > 0.84 {
-                15
-            } else {
-                let waves = (fx * 0.011 + (fz * 0.006).sin() * 4.0).sin() * 4.5
-                    + (fz * 0.013 - (fx * 0.004).cos() * 3.0).sin() * 3.5;
-                (23.5 + (0.84 - radial) * 64.0 + waves)
-                    .round()
-                    .clamp(22.0, 90.0) as i32
-            };
+fn full_world_water_drains_to_the_ocean_and_cover_is_rooted() {
+    let world = World::generate(DEFAULT_SEED);
+    let mut levels = vec![0u8; WORLD_X * WORLD_Z];
+    let blocks = world.blocks_raw();
+    let area = WORLD_X * WORLD_Z;
+    for (y, plane) in blocks
+        .as_chunks::<{ WORLD_X * WORLD_Z }>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        for (i, &raw) in plane.iter().enumerate() {
+            let id = raw as BlockId;
+            if id == WATER
+                || (id == ICE && !matches!(blocks[(y + 1) * area + i] as BlockId, ICE | SNOW))
+            {
+                levels[i] = y as u8;
+            } else if is_environment_plant(id) {
+                assert!(
+                    is_solid(blocks[(y - 1) * area + i] as BlockId),
+                    "unsupported cover at {i},{y}"
+                );
+            }
         }
     }
-    let network = build_river_network(&mut heights);
-    let mut channel = vec![false; WORLD_X * WORLD_Z];
-    let mut reachable = vec![false; WORLD_X * WORLD_Z];
-    let mut queue = std::collections::VecDeque::new();
-    let mut channel_count = 0usize;
-    for z in 0..WORLD_Z {
-        for x in 0..WORLD_X {
-            let index = z * WORLD_X + x;
-            if network.water_levels[index] == 0 {
+    let mut queue = std::collections::VecDeque::from([0usize]);
+    let mut seen = vec![false; area];
+    seen[0] = true;
+    while let Some(i) = queue.pop_front() {
+        let x = i % WORLD_X;
+        for j in [
+            i.wrapping_sub(WORLD_X),
+            i + WORLD_X,
+            i.wrapping_sub(1),
+            i + 1,
+        ] {
+            if j >= area
+                || (j % WORLD_X).abs_diff(x) > 1
+                || levels[j] == 0
+                || seen[j]
+                || levels[j] < levels[i]
+            {
                 continue;
             }
-            channel[index] = true;
-            channel_count += 1;
-            assert!(network.strength[index] >= RIVER_CHANNEL);
-            assert!(
-                heights[index] < network.water_levels[index] as i32,
-                "river bed must sit below its local water surface"
-            );
-            let touches_sea = (-1i32..=1).any(|dz| {
-                (-1i32..=1).any(|dx| {
-                    if dx == 0 && dz == 0 {
-                        return false;
-                    }
-                    let nx = x as i32 + dx;
-                    let nz = z as i32 + dz;
-                    nx >= 0 && nz >= 0 && nx < WORLD_X as i32 && nz < WORLD_Z as i32 && {
-                        let neighbor = nz as usize * WORLD_X + nx as usize;
-                        network.water_levels[neighbor] == 0 && heights[neighbor] <= SEA_LEVEL
-                    }
-                })
-            });
-            if touches_sea {
-                reachable[index] = true;
-                queue.push_back(index);
-            }
+            seen[j] = true;
+            queue.push_back(j);
         }
     }
-    assert!(channel_count > 0, "seed 100 should generate rivers");
-    while let Some(index) = queue.pop_front() {
-        let x = index % WORLD_X;
-        let z = index / WORLD_X;
-        for dz in -1i32..=1 {
-            for dx in -1i32..=1 {
-                if dx == 0 && dz == 0 {
-                    continue;
-                }
-                let nx = x as i32 + dx;
-                let nz = z as i32 + dz;
-                if nx < 0 || nz < 0 || nx >= WORLD_X as i32 || nz >= WORLD_Z as i32 {
-                    continue;
-                }
-                let neighbor = nz as usize * WORLD_X + nx as usize;
-                if channel[neighbor] && !reachable[neighbor] {
-                    reachable[neighbor] = true;
-                    queue.push_back(neighbor);
-                }
-            }
+    let count = levels.iter().filter(|&&l| l > SEA_LEVEL as u8).count();
+    assert!(count > 10_000);
+    for (i, &level) in levels.iter().enumerate() {
+        if level > SEA_LEVEL as u8 {
+            assert!(seen[i], "isolated at {},{}", i % WORLD_X, i / WORLD_X);
         }
-    }
-    let reached = reachable.iter().filter(|&&seen| seen).count();
-    assert_eq!(
-            reached, channel_count,
-            "every river cell should connect downstream to the sea; {reached}/{channel_count} reachable"
-        );
-}
-
-#[test]
-fn terrain_ceiling_stays_smooth_without_flat_peaks() {
-    let heights = [60.0, 72.0, 80.0, 100.0, 140.0, 220.0];
-    let scaled: Vec<f32> = heights.iter().map(|&h| soft_height_ceiling(h)).collect();
-    assert_eq!(scaled[0], 60.0);
-    assert_eq!(scaled[1], 72.0);
-    for pair in scaled.windows(2) {
-        assert!(
-            pair[1] > pair[0],
-            "soft ceiling should remain strictly increasing"
-        );
-    }
-    assert!(*scaled.last().unwrap() < 100.0);
-    let noises = NoiseSet::new(100);
-    let mut max_height = 0.0f32;
-    for z in (0..WORLD_Z).step_by(16) {
-        for x in (0..WORLD_X).step_by(16) {
-            max_height = max_height.max(noises.terrain(x as f32 + 0.5, z as f32 + 0.5).height);
-        }
-    }
-    assert!(
-        max_height < 99.5,
-        "soft ceiling should avoid the old y~102 plateau, got {max_height}"
-    );
-}
-
-#[test]
-fn continent_shaping_varies_seeds_without_radial_ring_bias() {
-    let mut center_land = 0usize;
-    let mut center_total = 0usize;
-    let mut mountain_samples = 0usize;
-    let extent = (WORLD_X as f32 - 1.0) * 0.5;
-    for seed in [100u64, 42, 2026, 777, 12345] {
-        let noises = NoiseSet::new(seed);
-        let mut land = 0usize;
-        let mut above_shore = 0usize;
-        let mut total = 0usize;
-        for pz in 0..32 {
-            for px in 0..32 {
-                let x = px as f32 / 32.0 * WORLD_X as f32 + 0.5;
-                let z = pz as f32 / 32.0 * WORLD_Z as f32 + 0.5;
-                let sample = noises.terrain(x, z);
-                total += 1;
-                // fill_column floods strictly below sea level. A gentle dry
-                // shore counts as land, even when its relief is only 0–2 blocks.
-                let dry_land = sample.height >= SEA_LEVEL as f32;
-                if dry_land {
-                    land += 1;
-                }
-                if sample.height > SEA_LEVEL as f32 + 2.0 {
-                    above_shore += 1;
-                }
-                if sample.height >= 60.0 {
-                    mountain_samples += 1;
-                }
-                let nx = (x - extent) / extent;
-                let nz = (z - extent) / extent;
-                if nx * nx + nz * nz < 0.38 * 0.38 {
-                    center_total += 1;
-                    if dry_land {
-                        center_land += 1;
-                    }
-                }
-            }
-        }
-        let land_ratio = land as f32 / total as f32;
-        assert!(
-            (0.25..=0.72).contains(&land_ratio),
-            "seed {seed} land ratio {land_ratio:.2} should stay ocean-and-continent balanced"
-        );
-        assert!(
-            above_shore * 2 >= land,
-            "seed {seed} should retain inland relief, not just a sea-level shelf: {above_shore}/{land}"
-        );
-    }
-    assert!(
-            center_land * 100 >= center_total * 18,
-            "continents should not leave every seed hollow at the map center: {center_land}/{center_total}"
-        );
-    assert!(
-        mountain_samples > 20,
-        "folded mountain belts should produce substantial high relief, got {mountain_samples}"
-    );
-}
-
-#[test]
-fn explicit_inland_lake_can_fill_above_sea_level_without_flooding_dry_land() {
-    let sea = SEA_LEVEL;
-    let mut blocks = vec![AIR; WORLD_X * WORLD_Z * (sea as usize + 8)];
-    let noise = NoiseSet::new(100);
-    for (label, x, height, requested, expected_water) in [
-        ("ordinary ocean", 1, sea - 2, 0, sea),
-        ("dry coast at sea level", 2, sea, 0, sea),
-        ("ordinary land", 3, sea + 2, 0, sea + 2),
-        ("low inland lake", 4, sea - 2, sea + 6, sea + 6),
-    ] {
-        let col = Column {
-            height,
-            kind: KIND_SAND,
-            temp: 0.4,
-            humid: 0.1,
-            river: if requested > 0 { RIVER_CHANNEL } else { 0.0 },
-            water_level: requested,
-            surface: SAND,
-        };
-        fill_column(blocks.as_mut_ptr(), &noise, 100, x, 2, &col);
-        assert!(
-            is_solid(blocks[index(x, height as usize, 2)]),
-            "{label} must keep its bed"
-        );
-        for y in height + 1..=expected_water {
-            assert_eq!(blocks[index(x, y as usize, 2)], WATER, "{label} y={y}");
-        }
-        assert_eq!(
-            blocks[index(x, (expected_water + 1) as usize, 2)],
-            AIR,
-            "{label} must stop at its own surface"
-        );
     }
 }
 
@@ -489,7 +343,7 @@ fn loaded_world_restores_river_biome_from_elevated_water() {
     let world = World::generate(100);
     let index = (0..WORLD_X * WORLD_Z)
         .find(|&index| {
-            if world.rivers[index] < RIVER_CHANNEL {
+            if world.rivers[index] < RIVER_BIOME_THRESHOLD {
                 return false;
             }
             let x = (index % WORLD_X) as i32;
@@ -499,11 +353,11 @@ fn loaded_world_restores_river_biome_from_elevated_water() {
         .expect("seed 100 should contain an elevated river");
     let x = index % WORLD_X;
     let z = index / WORLD_X;
-    assert!(world.rivers[index] >= RIVER_CHANNEL);
+    assert!(world.rivers[index] >= RIVER_BIOME_THRESHOLD);
     let before = world.biome_at(x as f32 + 0.5, z as f32 + 0.5).id;
     assert_eq!(before, BIOME_RIVER);
     let seed = world.seed;
-    let blocks = world.blocks.clone();
+    let blocks = world.blocks.to_vec();
     drop(world);
     let loaded = World::from_parts(seed, blocks).unwrap();
     assert!(loaded.rivers[index] > 0.55);
@@ -544,11 +398,11 @@ fn old_save_versions_and_sizes_are_rejected() {
 
 #[test]
 fn save_block_helpers_roundtrip_and_build_exact_file() {
-    let mut blocks = vec![AIR; 4096];
-    blocks[17] = STONE;
-    blocks[18] = BRICK;
-    blocks[19] = BRICK;
-    blocks[2048] = WATER;
+    let mut blocks = vec![AIR as u8; 4096];
+    blocks[17] = STONE as u8;
+    blocks[18] = BRICK as u8;
+    blocks[19] = BRICK as u8;
+    blocks[2048] = WATER as u8;
     let (encoding, payload) = encode_save_blocks(&blocks);
     assert_eq!(encoding, 1);
     assert!(payload.len() < blocks.len());
@@ -574,7 +428,10 @@ fn save_block_helpers_roundtrip_and_build_exact_file() {
         mined: 9,
         ..Default::default()
     };
-    let file = build_save_file(4242, blocks.len(), encoding, &payload, &meta);
+    let world = World::generate(DEFAULT_SEED);
+    let sections =
+        SaveSections::new(&world.blocks, &world.extended, world.encode_climate()).unwrap();
+    let file = build_save_file(4242, &sections, &meta);
     assert_eq!(&file[0..4], SAVE_MAGIC);
     let payload_len = file.len() - 4;
     let stored = u32::from_le_bytes(file[payload_len..].try_into().unwrap());
@@ -591,10 +448,8 @@ fn save_block_helpers_roundtrip_and_build_exact_file() {
 fn fixed_seed_block_hash_stays_stable() {
     let world = World::generate(2026);
     let hash = fnv1a32(&world.blocks);
-    // 035916b (9547462a) supplies the elevation baseline. Climate, connected
-    // channels, sediment and vegetation intentionally alter the final blocks.
-    // See tools/terrain_qa.py for the full-world comparison.
-    assert_eq!(hash, 0x8727_8ecf);
+    // Review the full terrain QA comparison when the watershed model changes.
+    assert_eq!(hash, 0xd194_e65c);
 }
 
 #[test]
@@ -605,6 +460,103 @@ fn noisy_blocks_use_raw_encoding_and_runs_roundtrip() {
         assert_eq!(
             decode_save_blocks(encoding, &payload, blocks.len()).unwrap(),
             blocks
+        );
+    }
+}
+
+#[test]
+fn legacy_v4_keeps_blocks_and_player_but_does_not_preload_the_catalogue() {
+    let mut file = b"OCTO\x04\x00".to_vec();
+    file.extend_from_slice(&1234u64.to_le_bytes());
+    let area = WORLD_X * WORLD_Z;
+    for n in [WORLD_X, WORLD_Y, WORLD_Z, area * WORLD_Y] {
+        file.extend_from_slice(&(n as u32).to_le_bytes());
+    }
+    let mut payload = Vec::new();
+    let mut run = |value: BlockId, mut len: usize| {
+        while len != 0 {
+            let batch = len.min(u16::MAX as usize);
+            payload.push(value as u8);
+            payload.extend_from_slice(&(batch as u16).to_le_bytes());
+            len -= batch;
+        }
+    };
+    run(254, 1);
+    run(AIR, area * 25 - 1);
+    run(ICE, 1);
+    run(WATER, 1);
+    run(AIR, area - 2);
+    run(SNOW, 1);
+    run(AIR, area * (WORLD_Y - 26) - 1);
+    file.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    file.push(1);
+    file.extend(payload);
+    for n in [4.5f32, 27.0, 7.5, 1.75, -0.125] {
+        file.extend_from_slice(&n.to_le_bytes());
+    }
+    file.push(1);
+    file.extend_from_slice(&8.25f32.to_le_bytes());
+    file.extend([1, 29, 7]);
+    file.extend_from_slice(&17u64.to_le_bytes());
+    file.extend_from_slice(&23u64.to_le_bytes());
+    file.extend_from_slice(&44.5f64.to_le_bytes());
+    file.extend_from_slice(&fnv1a32(&file).to_le_bytes());
+    let path = std::env::temp_dir().join(format!("octopus-v4-{}.octo", std::process::id()));
+    fs::write(&path, &file).unwrap();
+    let (world, meta, version) = load_world_versioned(&path).unwrap();
+    assert_eq!((version, world.seed, world.get(0, 0, 0)), (4, 1234, 254));
+    assert_eq!(world.rivers[..2], [0.0, 1.0]);
+    assert_eq!(meta.hotbar, [None; 9]);
+    assert_eq!(meta.slot, 7);
+    assert!(meta.time_frozen && meta.flying);
+    assert_eq!(
+        (meta.hour, meta.mined, meta.placed, meta.play_seconds),
+        (8.25, 17, 23, 44.5)
+    );
+    assert_eq!(fs::read(&path).unwrap(), file);
+    fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn natural_landmarks_are_walkable_and_built_from_their_local_strata() {
+    let w = World::generate(DEFAULT_SEED);
+    for (x, y, z, ground) in [
+        (1104, 29, 366, SMOOTH_BASALT),
+        (1678, 31, 345, SNOW),
+        (1864, 29, 1421, RED_SAND),
+        (898, 3, 1133, AMETHYST_BLOCK),
+    ] {
+        assert_eq!(w.get(x, y - 1, z), ground);
+        assert_eq!(w.get(x, y, z), AIR);
+        assert_eq!(w.get(x, y + 1, z), AIR);
+    }
+    assert!((23..28).all(|y| w.get(1104, y, 366) == BASALT));
+    assert!((25..30).all(|y| w.get(1678, y, 345) == ICE));
+    assert!((1418..=1424).all(|z| w.get(1864, 30, z) == AIR));
+    assert_eq!(w.get(1864, 34, 1421), RED_SANDSTONE);
+    assert_eq!(w.get(898, 15, 1133), AMETHYST_BLOCK);
+    assert_eq!(w.get(898, 16, 1133), CALCITE);
+}
+
+#[test]
+fn spawning_faces_a_clear_near_field_and_a_safe_walk_out() {
+    let w = World::generate(DEFAULT_SEED);
+    let p = w.find_spawn();
+    let (x, y, z) = (p.pos.x as i32, p.pos.y as i32, p.pos.z as i32);
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            assert!(w
+                .footing(x + dx, z + dz)
+                .is_some_and(|ground| (ground + 1 - y).abs() <= 1));
+        }
+    }
+    let (dx, dz) = p.yaw.sin_cos();
+    for distance in 1..=9 {
+        let xx = x + (dx * distance as f32).round() as i32;
+        let zz = z - (dz * distance as f32).round() as i32;
+        assert!(
+            !is_solid(w.get(xx, y + 1, zz)),
+            "obstructed view at {xx},{zz}"
         );
     }
 }

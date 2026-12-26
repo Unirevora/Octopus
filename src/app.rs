@@ -9,17 +9,14 @@ use crossterm::event::{
 };
 
 use crate::audio::{self, Sound};
-use crate::block::{
-    def, inventory_tab_for_block, inventory_tab_items, is_solid, palette_block, HOTBARS,
-    INVENTORY_TAB_COUNT, PAGE_NAMES, PALETTE_PAGES,
-};
+use crate::block::{def, shape, BlockId, Shape};
 use crate::commands::{self, CommandAction};
 use crate::ime;
 use crate::math::{fnv1a64, hash_u32, Rng, Vec3, TAU};
 use crate::overlays::{self, CommandSuggestion, CommandViewModel};
 use crate::player::{
-    block_intersects_player, break_block, collides, place_block, target_block, update_player,
-    BreakOutcome, MoveInput, PlaceOutcome, Player, MAX_PLAYER_Y,
+    break_block, collides, command_blocks, place_block, target_block, update_player, use_block,
+    BreakOutcome, MoveInput, PlaceOutcome, Player, UseOutcome, MAX_PLAYER_Y,
 };
 use crate::pointer;
 use crate::render::{
@@ -39,6 +36,8 @@ use crate::world::{
     backup_world, RayHit, SaveMeta, SpawnPoint, World, SEA_SURFACE, WORLD_X, WORLD_Y, WORLD_Z,
 };
 
+mod console;
+mod inventory;
 mod save;
 mod scene;
 
@@ -68,9 +67,7 @@ pub enum Mode {
         from: ConfirmFrom,
         selection: usize,
     },
-    Inventory {
-        hover: Option<usize>,
-    },
+    Inventory,
     Command {
         input: String,
         cursor_chars: usize,
@@ -110,7 +107,7 @@ pub enum AppSignal {
 }
 
 enum CommandEffect {
-    Close(Option<(String, ToastTone)>),
+    Close(String, ToastTone),
     ModeChanged,
 }
 
@@ -142,7 +139,6 @@ pub struct FrameProfile {
     pub glyphs_ms: f64,
     pub ui_ms: f64,
     pub canvas_ms: f64,
-    pub ansi_ms: f64,
 }
 
 pub struct AppOptions {
@@ -153,7 +149,6 @@ pub struct AppOptions {
     pub backup_pending: bool,
     pub start_in_play: bool,
     pub time_override: Option<f32>,
-    pub fps: u32,
     pub threads: Option<usize>,
     pub glyphs: GlyphMode,
     pub settings: Settings,
@@ -178,15 +173,12 @@ pub struct App {
     settings_status: Option<String>,
     settings: Settings,
     settings_path: PathBuf,
-    inventory_cursor: usize,
-    inventory_tab: usize,
-    inventory_scroll: usize,
-    inventory_hover_tab: Option<usize>,
+    inventory: inventory::Inventory,
     command_history: Vec<String>,
     command_history_pos: Option<usize>,
     hour: f32,
     time_frozen: bool,
-    page: usize,
+    hotbar: [Option<BlockId>; 9],
     slot: usize,
     mined: u64,
     placed: u64,
@@ -205,9 +197,8 @@ pub struct App {
     held: HashSet<KeyCode>,
     modifiers: KeyModifiers,
     held_mouse: Option<MouseButton>,
+    interaction_latched: bool,
     edit_repeat_accum: f32,
-    fps: f32,
-    fps_limit: u32,
     glyphs: GlyphMode,
     last_mouse: Option<(u16, u16)>,
     recenter_guard_until: Option<Instant>,
@@ -253,7 +244,6 @@ impl App {
             backup_pending,
             start_in_play,
             time_override,
-            fps,
             threads,
             glyphs,
             settings,
@@ -269,7 +259,7 @@ impl App {
         let mut player;
         let mut hour;
         let time_frozen;
-        let page;
+        let hotbar;
         let slot;
         let mined;
         let placed;
@@ -282,8 +272,8 @@ impl App {
             player.flying = meta.flying;
             hour = meta.hour.rem_euclid(24.0);
             time_frozen = meta.time_frozen;
-            page = meta.page;
-            slot = meta.slot;
+            hotbar = meta.hotbar;
+            slot = meta.slot.min(8);
             mined = meta.mined;
             placed = meta.placed;
             play_seconds = meta.play_seconds;
@@ -300,7 +290,7 @@ impl App {
             player.pitch = -0.075;
             hour = DEFAULT_START_HOUR;
             time_frozen = false;
-            page = 0;
+            hotbar = [None; 9];
             slot = 0;
             mined = 0;
             placed = 0;
@@ -352,15 +342,12 @@ impl App {
             settings_status: None,
             settings,
             settings_path,
-            inventory_cursor: 0,
-            inventory_tab: 0,
-            inventory_scroll: 0,
-            inventory_hover_tab: None,
+            inventory: inventory::Inventory::default(),
             command_history: Vec::new(),
             command_history_pos: None,
             hour,
             time_frozen,
-            page,
+            hotbar,
             slot,
             mined,
             placed,
@@ -379,9 +366,8 @@ impl App {
             held: HashSet::new(),
             modifiers: KeyModifiers::empty(),
             held_mouse: None,
+            interaction_latched: false,
             edit_repeat_accum: 0.0,
-            fps: fps as f32,
-            fps_limit: fps.clamp(15, 120),
             glyphs,
             last_mouse: None,
             recenter_guard_until: None,
@@ -416,7 +402,6 @@ impl App {
             modal_cache_hits: 0,
             frame_profile: FrameProfile::default(),
         };
-        app.normalize_palette_slot();
         app.reset_title_cam_height();
         app
     }
@@ -428,7 +413,6 @@ impl App {
     pub fn prime_snapshot(&mut self, anim_time: f32) {
         self.anim_time = anim_time.max(0.0);
         self.reset_title_cam_height();
-        self.fps = self.fps_limit as f32;
         if self.mode == Mode::Playing {
             self.refresh_target();
         }
@@ -472,25 +456,16 @@ impl App {
                     from: HelpFrom::Title,
                 };
             }
-            "inventory" => {
-                let selected = palette_block(self.page, self.slot.min(8)).unwrap_or(HOTBARS[0][0]);
-                self.inventory_tab = inventory_tab_for_block(selected);
-                let items = inventory_tab_items(self.inventory_tab);
-                self.inventory_cursor = items
-                    .iter()
-                    .position(|&block| block == selected)
-                    .unwrap_or(0);
-                self.inventory_scroll = 0;
-                self.inventory_hover_tab = None;
-                let hover = if items.len() > 7 {
-                    Some(7)
-                } else if items.len() > 1 {
-                    Some(1)
-                } else {
-                    None
+            "inventory" | "stairs" | "fixtures" => {
+                self.show_inventory();
+                let sample = match view {
+                    "stairs" => Some(crate::block::OAK_STAIRS),
+                    "fixtures" => Some(crate::block::OAK_DOOR),
+                    _ => None,
                 };
-                self.mode = Mode::Inventory { hover };
-                self.clear_target();
+                if let Some(id) = sample {
+                    self.select_inventory_tab(crate::block::inventory_tab_for_block(id));
+                }
             }
             "command" => {
                 self.mode = Mode::Command {
@@ -529,7 +504,7 @@ impl App {
         self.persist_settings("声音设置已更新");
     }
 
-    fn block_below_player(&self) -> u8 {
+    fn block_below_player(&self) -> BlockId {
         let x = self.player.pos.x.floor() as i32;
         let y = (self.player.pos.y - 0.15).floor() as i32;
         let z = self.player.pos.z.floor() as i32;
@@ -640,8 +615,10 @@ impl App {
         self.recenter_guard_until = None;
         self.edge_steer = None;
         self.ui_mouse_down = None;
+        self.inventory.cancel_press();
         self.last_space_tap = None;
         self.held_mouse = None;
+        self.interaction_latched = false;
         self.edit_repeat_accum = 0.0;
         self.space_down = false;
     }
@@ -651,7 +628,7 @@ impl App {
         self.mode = Mode::Playing;
         self.has_played = true;
         self.save_status = None;
-        self.inventory_hover_tab = None;
+        self.inventory = inventory::Inventory::default();
         self.clear_input();
         self.refresh_target();
     }
@@ -871,23 +848,6 @@ impl App {
         audio::play(Sound::UiMove);
     }
 
-    fn open_inventory(&mut self) {
-        let selected = palette_block(self.page, self.slot.min(8)).unwrap_or(HOTBARS[0][0]);
-        self.inventory_tab = inventory_tab_for_block(selected);
-        let items = inventory_tab_items(self.inventory_tab);
-        self.inventory_cursor = items
-            .iter()
-            .position(|&block| block == selected)
-            .unwrap_or(0);
-        self.inventory_scroll = 0;
-        self.ensure_inventory_visible();
-        self.inventory_hover_tab = None;
-        self.mode = Mode::Inventory { hover: None };
-        self.clear_target();
-        self.clear_input();
-        audio::play(Sound::UiOpen);
-    }
-
     fn open_command(&mut self) {
         self.command_history_pos = None;
         self.mode = Mode::Command {
@@ -936,7 +896,8 @@ impl App {
             ime::restore_on_blur();
             return;
         }
-        let command = matches!(self.mode, Mode::Command { .. });
+        let command = matches!(self.mode, Mode::Command { .. })
+            || (self.mode == Mode::Inventory && self.inventory.searching());
         let now = Instant::now();
         let due = self
             .ime_checked_at
@@ -1014,7 +975,7 @@ impl App {
             return;
         }
         if !self.no_save && self.save_path.exists() {
-            let backup = backup_path(&self.save_path);
+            let backup = next_backup_path(&self.save_path);
             if let Err(err) = backup_world(&self.save_path, &backup) {
                 self.toast(format!("备份旧存档失败：{err}"), ToastTone::Warn);
                 // A /seed command has an active session even though it skips the title prompt.
@@ -1038,7 +999,7 @@ impl App {
         self.seed = seed;
         self.hour = DEFAULT_START_HOUR;
         self.time_frozen = false;
-        self.page = 0;
+        self.hotbar = [None; 9];
         self.slot = 0;
         self.mined = 0;
         self.placed = 0;
@@ -1049,10 +1010,7 @@ impl App {
         self.can_continue = false;
         self.title_selection = 0;
         self.pause_selection = 0;
-        self.inventory_cursor = 0;
-        self.inventory_tab = 0;
-        self.inventory_scroll = 0;
-        self.inventory_hover_tab = None;
+        self.inventory = inventory::Inventory::default();
         self.command_history.clear();
         self.command_history_pos = None;
         self.title_note = "一片尚未留下足迹的大陆".to_string();
@@ -1102,6 +1060,7 @@ impl App {
                 hit,
                 flooded,
                 extra_blocks,
+                cactus,
             } => {
                 self.mined = self.mined.saturating_add(1 + extra_blocks as u64);
                 spawn_block_particles(
@@ -1116,12 +1075,12 @@ impl App {
                 audio::block_break(hit.block);
                 if flooded {
                     audio::play_with(Sound::Splash, 0.55, 1.0);
-                } else if extra_blocks > 0 {
+                } else if cactus {
                     audio::play_with(Sound::BreakLeaf, 0.42, 1.0);
                 }
                 if announce && flooded {
                     self.toast("湖水涌入了缺口", ToastTone::Warn);
-                } else if announce && extra_blocks > 0 {
+                } else if announce && cactus {
                     self.toast("仙人掌倒下了", ToastTone::Info);
                 }
             }
@@ -1137,10 +1096,17 @@ impl App {
     }
 
     fn do_place_with_feedback(&mut self, announce: bool) {
-        let block = self.current_block();
+        let Some(block) = self.hotbar[self.slot] else {
+            if announce {
+                self.toast("空手 · 按 E 选择方块", ToastTone::Info);
+            }
+            return;
+        };
         match place_block(&mut self.world, &self.player, block) {
             PlaceOutcome::Placed { x, y, z, block } => {
-                self.placed = self.placed.saturating_add(1);
+                self.placed =
+                    self.placed
+                        .saturating_add(if shape(block) == Shape::Door { 2 } else { 1 });
                 spawn_block_particles(&mut self.particles, x, y, z, block, 5, &mut self.rng);
                 audio::block_place(block);
             }
@@ -1156,6 +1122,10 @@ impl App {
                     audio::play(Sound::Deny);
                 }
             }
+            PlaceOutcome::Blocked if announce && shape(block) == Shape::Door => {
+                self.toast("门需要稳固的地面和两格空间", ToastTone::Warn);
+                audio::play(Sound::Deny);
+            }
             PlaceOutcome::Blocked => {}
             PlaceOutcome::Nothing => {}
         }
@@ -1170,23 +1140,45 @@ impl App {
         }
     }
 
-    fn begin_mouse_edit(&mut self, button: MouseButton) {
+    fn begin_mouse_edit(&mut self, button: MouseButton, shift: bool) {
         if self.held_mouse == Some(button) {
             return;
         }
         self.held_mouse = Some(button);
         self.edit_repeat_accum = 0.0;
+        self.interaction_latched = false;
+        if button == MouseButton::Right && !shift {
+            match use_block(&mut self.world, &self.player) {
+                UseOutcome::Toggled(id) => {
+                    self.interaction_latched = true;
+                    audio::block_place(id);
+                    self.refresh_target();
+                    return;
+                }
+                UseOutcome::Blocked => {
+                    self.interaction_latched = true;
+                    self.toast("门被挡住了", ToastTone::Warn);
+                    audio::play(Sound::Deny);
+                    return;
+                }
+                UseOutcome::NotInteractive => {}
+            }
+        }
         self.trigger_mouse_edit(button, true);
     }
 
     fn stop_mouse_edit(&mut self, button: MouseButton) {
         if self.held_mouse == Some(button) {
             self.held_mouse = None;
+            self.interaction_latched = false;
             self.edit_repeat_accum = 0.0;
         }
     }
 
     fn update_held_mouse(&mut self, dt: f32) {
+        if self.interaction_latched {
+            return;
+        }
         let Some(button) = self.held_mouse else {
             return;
         };
@@ -1200,40 +1192,6 @@ impl App {
             self.edit_repeat_accum -= interval;
             self.trigger_mouse_edit(button, false);
         }
-    }
-
-    fn select_slot(&mut self, slot: usize) {
-        let next = slot.min(8);
-        if palette_block(self.page, next).is_none() {
-            return;
-        }
-        if next != self.slot {
-            self.slot = next;
-            audio::play(Sound::UiMove);
-        }
-    }
-
-    fn normalize_palette_slot(&mut self) {
-        if palette_block(self.page, self.slot).is_some() {
-            return;
-        }
-        if let Some(slot) = (0..9)
-            .rev()
-            .find(|&slot| palette_block(self.page, slot).is_some())
-        {
-            self.slot = slot;
-        }
-    }
-
-    fn current_block(&self) -> u8 {
-        palette_block(self.page, self.slot).unwrap_or(HOTBARS[0][0])
-    }
-
-    fn cycle_page(&mut self, delta: i32) {
-        self.page = ((self.page as i32 + delta).rem_euclid(PALETTE_PAGES as i32)) as usize;
-        self.normalize_palette_slot();
-        self.toast(PAGE_NAMES[self.page], ToastTone::Info);
-        audio::play(Sound::Page);
     }
 
     fn toggle_flying(&mut self) {
@@ -1419,692 +1377,6 @@ impl App {
         }
     }
 
-    fn command_matches_for(&self, input: &str, selected: Option<usize>) -> Vec<usize> {
-        if selected.is_some() {
-            return (0..commands::COMMAND_SPECS.len()).collect();
-        }
-        let trimmed = input.trim();
-        if trimmed.is_empty() || trimmed == "/" || trimmed == "／" {
-            return (0..commands::COMMAND_SPECS.len()).collect();
-        }
-        let mut found = commands::matching_specs(trimmed);
-        if found.is_empty() {
-            let body = trimmed.trim_start_matches(['/', '／']).trim();
-            if let Some(first) = body.split_whitespace().next() {
-                if !first.is_empty() {
-                    found = commands::matching_specs(&format!("/{first}"));
-                }
-            }
-        }
-        found
-    }
-
-    fn push_command_history(&mut self, input: &str) {
-        let entry = input.trim().to_string();
-        if entry.is_empty() || entry == "/" {
-            self.command_history_pos = None;
-            return;
-        }
-        if self.command_history.last().map(|last| last.as_str()) != Some(entry.as_str()) {
-            self.command_history.push(entry);
-            if self.command_history.len() > 64 {
-                self.command_history.remove(0);
-            }
-        }
-        self.command_history_pos = None;
-    }
-
-    fn inventory_visible_rows(&self) -> usize {
-        overlays::inventory_visible_rows(self.viewport_rows)
-    }
-
-    fn ensure_inventory_visible(&mut self) {
-        let len = inventory_tab_items(self.inventory_tab).len();
-        if len == 0 {
-            self.inventory_cursor = 0;
-            self.inventory_scroll = 0;
-            return;
-        }
-        self.inventory_cursor = self.inventory_cursor.min(len - 1);
-        let visible = self.inventory_visible_rows();
-        let max_scroll = overlays::inventory_scroll_limit(self.viewport_rows, len);
-        self.inventory_scroll = self.inventory_scroll.min(max_scroll);
-        let row = self.inventory_cursor / 9;
-        if row < self.inventory_scroll {
-            self.inventory_scroll = row;
-        } else if row >= self.inventory_scroll + visible {
-            self.inventory_scroll = (row + 1 - visible).min(max_scroll);
-        }
-    }
-
-    fn select_inventory_tab(&mut self, tab: usize) {
-        let tab = tab.min(INVENTORY_TAB_COUNT - 1);
-        if tab == self.inventory_tab {
-            return;
-        }
-        self.inventory_tab = tab;
-        let selected = palette_block(self.page, self.slot.min(8)).unwrap_or(HOTBARS[0][0]);
-        let items = inventory_tab_items(tab);
-        self.inventory_cursor = items
-            .iter()
-            .position(|&block| block == selected)
-            .unwrap_or(0);
-        self.inventory_scroll = 0;
-        self.ensure_inventory_visible();
-        self.inventory_hover_tab = None;
-        audio::play(Sound::Page);
-    }
-
-    fn cycle_inventory_tab(&mut self, delta: i32) {
-        let next =
-            (self.inventory_tab as i32 + delta).rem_euclid(INVENTORY_TAB_COUNT as i32) as usize;
-        self.select_inventory_tab(next);
-    }
-
-    fn move_inventory_cursor(&mut self, dx: i32, dy: i32) {
-        let len = inventory_tab_items(self.inventory_tab).len();
-        if len == 0 {
-            return;
-        }
-        let mut cursor = self.inventory_cursor.min(len - 1);
-        if dx != 0 {
-            cursor = (cursor as i32 + dx).rem_euclid(len as i32) as usize;
-        } else if dy != 0 {
-            let col = cursor % 9;
-            let max_row = (len - 1) / 9;
-            let mut row = (cursor / 9) as i32 + dy;
-            if row < 0 {
-                row = max_row as i32;
-            } else if row as usize > max_row {
-                row = 0;
-            }
-            cursor = ((row as usize) * 9 + col).min(len - 1);
-        }
-        self.inventory_cursor = cursor;
-        self.ensure_inventory_visible();
-        audio::play(Sound::UiMove);
-    }
-
-    fn scroll_inventory(&mut self, delta: i32) -> bool {
-        let len = inventory_tab_items(self.inventory_tab).len();
-        let max_scroll = overlays::inventory_scroll_limit(self.viewport_rows, len);
-        if max_scroll == 0 {
-            return false;
-        }
-        self.inventory_scroll =
-            (self.inventory_scroll as i32 + delta).clamp(0, max_scroll as i32) as usize;
-        let visible = self.inventory_visible_rows();
-        let col = self.inventory_cursor % 9;
-        let row = self.inventory_cursor / 9;
-        let bottom = self.inventory_scroll + visible - 1;
-        if row < self.inventory_scroll {
-            self.inventory_cursor = (self.inventory_scroll * 9 + col).min(len - 1);
-        } else if row > bottom {
-            self.inventory_cursor = (bottom * 9 + col).min(len - 1);
-        }
-        audio::play(Sound::UiMove);
-        true
-    }
-
-    fn select_inventory_slot(&mut self, index: usize) {
-        let Some(&block) = inventory_tab_items(self.inventory_tab).get(index) else {
-            audio::play(Sound::Deny);
-            return;
-        };
-        let Some((page, slot)) = commands::hotbar_position(block) else {
-            audio::play(Sound::Deny);
-            return;
-        };
-        self.page = page;
-        self.slot = slot;
-        let info = def(block);
-        self.enter_playing();
-        self.toast(format!("已选择 {}", info.name_zh), ToastTone::Info);
-        audio::play(Sound::UiConfirm);
-    }
-
-    fn handle_inventory_key(&mut self, key: KeyEvent, mode: Mode) {
-        let Mode::Inventory { hover } = mode else {
-            return;
-        };
-        let fresh = key.kind == KeyEventKind::Press;
-        let nav = matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat);
-        let code = canonical_key(key.code);
-        let page_step = self.inventory_visible_rows().saturating_sub(1).max(1) as i32;
-        let mut handled = true;
-        match code {
-            KeyCode::Esc | KeyCode::Char('e') if fresh => {
-                self.enter_playing();
-                audio::play(Sound::UiBack);
-                return;
-            }
-            KeyCode::Tab if fresh => self.cycle_inventory_tab(1),
-            KeyCode::BackTab if fresh => self.cycle_inventory_tab(-1),
-            KeyCode::Left | KeyCode::Char('a') if nav => self.move_inventory_cursor(-1, 0),
-            KeyCode::Right | KeyCode::Char('d') if nav => self.move_inventory_cursor(1, 0),
-            KeyCode::Up | KeyCode::Char('w') if nav => self.move_inventory_cursor(0, -1),
-            KeyCode::Down | KeyCode::Char('s') if nav => self.move_inventory_cursor(0, 1),
-            KeyCode::PageUp if nav => {
-                let _ = self.scroll_inventory(-page_step);
-            }
-            KeyCode::PageDown if nav => {
-                let _ = self.scroll_inventory(page_step);
-            }
-            KeyCode::Enter | KeyCode::Char(' ') if fresh => {
-                self.select_inventory_slot(self.inventory_cursor);
-                return;
-            }
-            KeyCode::Char(c @ '1'..='9') if fresh => {
-                let row = self.inventory_cursor / 9;
-                self.select_inventory_slot(row * 9 + (c as u8 - b'1') as usize);
-                return;
-            }
-            _ => handled = false,
-        }
-        if handled {
-            self.mode = Mode::Inventory { hover: None };
-            self.inventory_hover_tab = None;
-        } else {
-            self.mode = Mode::Inventory { hover };
-        }
-    }
-
-    fn handle_command_key(&mut self, key: KeyEvent, mode: Mode) {
-        let Mode::Command {
-            mut input,
-            mut cursor_chars,
-            mut feedback,
-            mut hover,
-            mut selected,
-        } = mode
-        else {
-            return;
-        };
-        let fresh = key.kind == KeyEventKind::Press;
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let char_count = input.chars().count();
-        cursor_chars = cursor_chars.min(char_count);
-
-        match key.code {
-            KeyCode::Esc if fresh => {
-                self.enter_playing();
-                audio::play(Sound::UiBack);
-                return;
-            }
-            KeyCode::Enter if fresh => {
-                self.execute_command(input, cursor_chars, feedback, hover, selected);
-                return;
-            }
-            KeyCode::Backspace if ctrl => {
-                input.clear();
-                cursor_chars = 0;
-                feedback = None;
-                selected = None;
-                hover = None;
-            }
-            KeyCode::Backspace => {
-                if cursor_chars > 0 {
-                    remove_char_before(&mut input, &mut cursor_chars);
-                }
-                feedback = None;
-                selected = None;
-                hover = None;
-            }
-            KeyCode::Delete => {
-                remove_char_at(&mut input, cursor_chars);
-                feedback = None;
-                selected = None;
-                hover = None;
-            }
-            KeyCode::Left => {
-                cursor_chars = cursor_chars.saturating_sub(1);
-            }
-            KeyCode::Right => {
-                cursor_chars = (cursor_chars + 1).min(input.chars().count());
-            }
-            KeyCode::Home => cursor_chars = 0,
-            KeyCode::End => cursor_chars = input.chars().count(),
-            KeyCode::Up if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
-                if !self.command_history.is_empty() {
-                    let position = match self.command_history_pos {
-                        Some(index) => index.saturating_sub(1),
-                        None => self.command_history.len() - 1,
-                    };
-                    self.command_history_pos = Some(position);
-                    if let Some(command) = self.command_history.get(position).cloned() {
-                        cursor_chars = command.chars().count();
-                        input = command;
-                        feedback = None;
-                        selected = None;
-                        hover = None;
-                        audio::play(Sound::UiMove);
-                    }
-                }
-            }
-            KeyCode::Down if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
-                if let Some(index) = self.command_history_pos {
-                    if index + 1 < self.command_history.len() {
-                        let next = index + 1;
-                        self.command_history_pos = Some(next);
-                        if let Some(command) = self.command_history.get(next).cloned() {
-                            cursor_chars = command.chars().count();
-                            input = command;
-                            audio::play(Sound::UiMove);
-                        }
-                    } else {
-                        self.command_history_pos = None;
-                        input = "/".to_string();
-                        cursor_chars = 1;
-                        audio::play(Sound::UiMove);
-                    }
-                    feedback = None;
-                    selected = None;
-                    hover = None;
-                }
-            }
-            KeyCode::Tab | KeyCode::BackTab if fresh => {
-                if let Some(position) = selected {
-                    let next = if key.code == KeyCode::BackTab {
-                        (position + commands::COMMAND_SPECS.len() - 1)
-                            % commands::COMMAND_SPECS.len()
-                    } else {
-                        (position + 1) % commands::COMMAND_SPECS.len()
-                    };
-                    input = commands::COMMAND_SPECS[next].template.to_string();
-                    cursor_chars = input.chars().count();
-                    selected = Some(next);
-                    feedback = None;
-                    hover = None;
-                    audio::play(Sound::UiMove);
-                } else {
-                    let body = input.trim_start_matches(['/', '／']).trim();
-                    if !body.chars().any(char::is_whitespace) {
-                        let matches = self.command_matches_for(&input, None);
-                        if !matches.is_empty() {
-                            let position = if key.code == KeyCode::BackTab {
-                                matches.len() - 1
-                            } else {
-                                0
-                            };
-                            let spec_index = matches[position];
-                            input = commands::COMMAND_SPECS[spec_index].template.to_string();
-                            cursor_chars = input.chars().count();
-                            selected = Some(spec_index);
-                            feedback = None;
-                            hover = None;
-                            audio::play(Sound::UiMove);
-                        }
-                    }
-                }
-            }
-            KeyCode::Char('v') | KeyCode::Char('V') if ctrl && !alt => {
-                if let Some(text) = pointer::clipboard_text() {
-                    let clean = sanitize_single_line(&text);
-                    if !clean.is_empty() {
-                        insert_text_at(&mut input, &mut cursor_chars, &clean);
-                        feedback = None;
-                        selected = None;
-                        hover = None;
-                    }
-                }
-            }
-            KeyCode::Char('a') | KeyCode::Char('A') if ctrl => {
-                cursor_chars = 0;
-            }
-            KeyCode::Char('e') | KeyCode::Char('E') if ctrl => {
-                cursor_chars = input.chars().count();
-            }
-            KeyCode::Char('u') | KeyCode::Char('U') if ctrl => {
-                input.clear();
-                cursor_chars = 0;
-                feedback = None;
-                selected = None;
-                hover = None;
-            }
-            KeyCode::Char(c) if !c.is_control() && ((!ctrl && !alt) || (ctrl && alt)) => {
-                insert_text_at(&mut input, &mut cursor_chars, &c.to_string());
-                feedback = None;
-                selected = None;
-                hover = None;
-            }
-            _ => {}
-        }
-
-        self.mode = Mode::Command {
-            input,
-            cursor_chars,
-            feedback,
-            hover,
-            selected,
-        };
-    }
-
-    pub fn handle_paste(&mut self, text: &str) {
-        if let Mode::Command {
-            mut input,
-            mut cursor_chars,
-            ..
-        } = self.mode.clone()
-        {
-            let clean = sanitize_single_line(text);
-            if clean.is_empty() {
-                return;
-            }
-            insert_text_at(&mut input, &mut cursor_chars, &clean);
-            self.mode = Mode::Command {
-                input,
-                cursor_chars,
-                feedback: None,
-                hover: None,
-                selected: None,
-            };
-        }
-    }
-
-    fn execute_command(
-        &mut self,
-        input: String,
-        cursor_chars: usize,
-        _feedback: Option<String>,
-        hover: Option<usize>,
-        selected: Option<usize>,
-    ) {
-        match commands::parse_command(&input) {
-            Err(message) => {
-                let trimmed = input.trim();
-                if trimmed == "/" || trimmed == "／" || trimmed.is_empty() {
-                    audio::play(Sound::CommandError);
-                    self.mode = Mode::Command {
-                        input,
-                        cursor_chars,
-                        feedback: Some("请输入指令，例如 /help".to_string()),
-                        hover,
-                        selected,
-                    };
-                    return;
-                }
-                self.push_command_history(&input);
-                audio::play(Sound::CommandError);
-                self.mode = Mode::Command {
-                    input,
-                    cursor_chars,
-                    feedback: Some(message),
-                    hover,
-                    selected,
-                };
-            }
-            Ok(action) => {
-                self.push_command_history(&input);
-                match self.apply_command(action) {
-                    Ok(CommandEffect::Close(toast)) => {
-                        self.enter_playing();
-                        audio::play(Sound::CommandSuccess);
-                        if let Some((message, tone)) = toast {
-                            self.toast(message, tone);
-                        }
-                    }
-                    Ok(CommandEffect::ModeChanged) => {}
-                    Err(message) => {
-                        audio::play(Sound::CommandError);
-                        self.mode = Mode::Command {
-                            input,
-                            cursor_chars,
-                            feedback: Some(message),
-                            hover,
-                            selected,
-                        };
-                    }
-                }
-            }
-        }
-    }
-
-    fn apply_command(&mut self, action: CommandAction) -> Result<CommandEffect, String> {
-        let ok = ToastTone::Success;
-        match action {
-            CommandAction::Help => {
-                self.open_help(HelpFrom::Playing);
-                Ok(CommandEffect::ModeChanged)
-            }
-            CommandAction::TimeSet(hour) => {
-                self.hour = hour.rem_euclid(24.0);
-                Ok(CommandEffect::Close(Some((
-                    format!("时间已设为 {}", format_hour(self.hour)),
-                    ok,
-                ))))
-            }
-            CommandAction::TimeAdd(delta) => {
-                self.hour = (self.hour + delta).rem_euclid(24.0);
-                Ok(CommandEffect::Close(Some((
-                    format!("时间已调整为 {}", format_hour(self.hour)),
-                    ok,
-                ))))
-            }
-            CommandAction::TimeFreeze(frozen) => {
-                self.time_frozen = frozen;
-                let message = if frozen {
-                    "昼夜流转已冻结"
-                } else {
-                    "昼夜流转已恢复"
-                };
-                Ok(CommandEffect::Close(Some((message.to_string(), ok))))
-            }
-            CommandAction::Teleport { x, y, z } => {
-                let target = Vec3::new(x, y, z);
-                if !self
-                    .world
-                    .in_bounds(x.floor() as i32, y.floor() as i32, z.floor() as i32)
-                    || collides(&self.world, target)
-                {
-                    return Err("目标位置被方块阻挡，无法传送".to_string());
-                }
-                self.player.pos = target;
-                self.player.vel = Vec3::ZERO;
-                self.player.on_ground = false;
-                self.player.step_visual = 0.0;
-                Ok(CommandEffect::Close(Some((
-                    format!("已传送至 ({x:.1}, {y:.1}, {z:.1})"),
-                    ok,
-                ))))
-            }
-            CommandAction::TeleportSpawn => {
-                self.player.pos = self.home.pos;
-                self.player.vel = Vec3::ZERO;
-                self.player.yaw = self.home.yaw;
-                self.player.pitch = -0.075;
-                self.player.flying = false;
-                self.player.on_ground = false;
-                self.player.step_visual = 0.0;
-                Ok(CommandEffect::Close(Some(("已返回出生点".to_string(), ok))))
-            }
-            CommandAction::SetFlying(target) => {
-                let flying = target.unwrap_or(!self.player.flying);
-                self.set_flying_state(flying, false);
-                let message = if flying {
-                    "飞行已开启"
-                } else {
-                    "飞行已关闭"
-                };
-                Ok(CommandEffect::Close(Some((message.to_string(), ok))))
-            }
-            CommandAction::GiveBlock(block) => {
-                let Some((page, slot)) = commands::hotbar_position(block) else {
-                    return Err("该方块不在材料栏中".to_string());
-                };
-                self.page = page;
-                self.slot = slot;
-                let info = def(block);
-                Ok(CommandEffect::Close(Some((
-                    format!("已选择 {}  {}", info.name_zh, info.name_en),
-                    ok,
-                ))))
-            }
-            CommandAction::SetBlock { x, y, z, block } => {
-                if !self.world.in_bounds(x, y, z) {
-                    return Err("坐标超出世界范围".to_string());
-                }
-                if is_solid(block) && block_intersects_player(self.player.pos, x, y, z) {
-                    return Err("目标位置与玩家重叠".to_string());
-                }
-                let old = self.world.get(x, y, z);
-                if !self.world.set(x, y, z, block) {
-                    return Err("无法在该位置设置方块".to_string());
-                }
-                if old != block && block != crate::block::AIR {
-                    self.placed = self.placed.saturating_add(1);
-                    spawn_block_particles(&mut self.particles, x, y, z, block, 8, &mut self.rng);
-                }
-                let message = if block == crate::block::AIR {
-                    format!("已清除 ({x}, {y}, {z}) 的方块")
-                } else {
-                    format!("已在 ({x}, {y}, {z}) 放置 {}", def(block).name_zh)
-                };
-                Ok(CommandEffect::Close(Some((message, ok))))
-            }
-            CommandAction::Fill {
-                x1,
-                y1,
-                z1,
-                x2,
-                y2,
-                z2,
-                block,
-            } => {
-                let (x0, xa) = (x1.min(x2), x1.max(x2));
-                let (y0, ya) = (y1.min(y2), y1.max(y2));
-                let (z0, za) = (z1.min(z2), z1.max(z2));
-                let volume = (xa - x0 + 1) as i64 * (ya - y0 + 1) as i64 * (za - z0 + 1) as i64;
-                if volume > 4096 {
-                    return Err("填充区域过大（最多 4096 格）".to_string());
-                }
-                if is_solid(block) {
-                    for y in y0..=ya {
-                        for z in z0..=za {
-                            for x in x0..=xa {
-                                if block_intersects_player(self.player.pos, x, y, z) {
-                                    return Err("填充区域与玩家重叠".to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-                let mut changed = 0u64;
-                for y in y0..=ya {
-                    for z in z0..=za {
-                        for x in x0..=xa {
-                            if self.world.get(x, y, z) != block && self.world.set(x, y, z, block) {
-                                changed += 1;
-                            }
-                        }
-                    }
-                }
-                if block != crate::block::AIR {
-                    self.placed = self.placed.saturating_add(changed);
-                }
-                let message = format!(
-                    "已填充 {} 个方块（{}）",
-                    changed,
-                    if block == crate::block::AIR {
-                        "空气"
-                    } else {
-                        def(block).name_zh
-                    }
-                );
-                Ok(CommandEffect::Close(Some((message, ok))))
-            }
-            CommandAction::ShowSeed => Ok(CommandEffect::Close(Some((
-                format!("世界种子：{}", self.seed),
-                ToastTone::Info,
-            )))),
-            CommandAction::NewWorld(seed) => {
-                if self.has_played && !self.no_save && !self.save_current(false) {
-                    return Err("无法保存当前世界，已取消切换种子".to_string());
-                }
-                self.command_history_pos = None;
-                self.generate_new_world(seed, ConfirmFrom::Title);
-                Ok(CommandEffect::ModeChanged)
-            }
-            CommandAction::OpenSettings => {
-                self.open_settings(SettingsFrom::Playing);
-                Ok(CommandEffect::ModeChanged)
-            }
-            CommandAction::SetViewDistance(distance) => {
-                self.set_view_distance(distance);
-                Ok(CommandEffect::Close(Some((
-                    format!("视距已设为 {:.0} 格", self.settings.view_distance),
-                    ok,
-                ))))
-            }
-            CommandAction::SetRenderQuality(quality) => {
-                self.set_render_quality(quality);
-                Ok(CommandEffect::Close(Some((
-                    format!("渲染精度：{}", quality.label_zh()),
-                    ok,
-                ))))
-            }
-            CommandAction::SetSound(target) => {
-                let enabled = target.unwrap_or(!self.sound_on);
-                self.set_sound_setting(enabled, false);
-                Ok(CommandEffect::Close(Some((
-                    if enabled {
-                        "声音已开启".to_string()
-                    } else {
-                        "声音已关闭".to_string()
-                    },
-                    ok,
-                ))))
-            }
-            CommandAction::SetVolume(volume) => {
-                self.set_volume_level(volume);
-                Ok(CommandEffect::Close(Some((
-                    format!("音量已设为 {}%", self.settings.volume),
-                    ok,
-                ))))
-            }
-            CommandAction::SetTexturePack(value) => {
-                self.set_texture_pack_setting(value.clone());
-                Ok(CommandEffect::Close(Some((
-                    format!(
-                        "材质包：{}  ·  下次启动生效",
-                        self.texture_pack_label(&value)
-                    ),
-                    ok,
-                ))))
-            }
-            CommandAction::SaveNow => {
-                if self.no_save {
-                    return Err("当前为不存档模式，无法保存".to_string());
-                }
-                if self.request_save_async(true) {
-                    Ok(CommandEffect::Close(Some((
-                        "正在保存世界…".to_string(),
-                        ToastTone::Info,
-                    ))))
-                } else {
-                    Err("保存失败，请检查存档目录".to_string())
-                }
-            }
-            CommandAction::WorldInfo => {
-                let biome = self.world.biome_at(self.player.pos.x, self.player.pos.z).zh;
-                Ok(CommandEffect::Close(Some((
-                    format!(
-                        "{}×{}×{}  ·  种子 {}  ·  {}",
-                        WORLD_X, WORLD_Y, WORLD_Z, self.seed, biome
-                    ),
-                    ToastTone::Info,
-                ))))
-            }
-            CommandAction::ResetSettings => {
-                self.reset_settings();
-                Ok(CommandEffect::Close(Some((
-                    "已恢复默认设置".to_string(),
-                    ok,
-                ))))
-            }
-        }
-    }
-
     pub fn handle_key(&mut self, key: KeyEvent) -> AppSignal {
         self.ime_checked_at = None;
         let is_release = key.kind == KeyEventKind::Release;
@@ -2144,8 +1416,8 @@ impl App {
             self.handle_command_key(key, mode);
             return AppSignal::Continue;
         }
-        if matches!(mode, Mode::Inventory { .. }) {
-            self.handle_inventory_key(key, mode);
+        if mode == Mode::Inventory {
+            self.handle_inventory_key(key);
             return AppSignal::Continue;
         }
 
@@ -2201,15 +1473,17 @@ impl App {
                     KeyCode::Char('/') | KeyCode::Char('／') | KeyCode::Char('、') => {
                         self.open_command()
                     }
-                    KeyCode::Char('e') => self.open_inventory(),
+                    KeyCode::Char('e') => {
+                        self.show_inventory();
+                        audio::play(Sound::UiOpen);
+                    }
                     KeyCode::Char(' ') => {
                         if !self.space_down {
                             self.space_down = true;
                             self.handle_space_tap();
                         }
                     }
-                    KeyCode::Tab => self.cycle_page(1),
-                    KeyCode::BackTab => self.cycle_page(-1),
+                    KeyCode::Char('q') => self.clear_slot(self.slot),
                     KeyCode::Char(c @ '1'..='9') => {
                         self.select_slot((c as u8 - b'1') as usize);
                     }
@@ -2323,7 +1597,7 @@ impl App {
                     _ => {}
                 }
             }
-            Mode::Inventory { .. } | Mode::Command { .. } => {}
+            Mode::Inventory | Mode::Command { .. } => {}
         }
         AppSignal::Continue
     }
@@ -2352,22 +1626,10 @@ impl App {
                 audio::play(Sound::UiMove);
             }
             Mode::Playing => {
-                self.slot = (self.slot as i32 + 9 + direction).rem_euclid(9) as usize;
-                self.refresh_target();
+                self.cycle_slot(direction);
                 self.last_mouse = Some(pos);
-                audio::play(Sound::UiMove);
             }
-            Mode::Inventory { .. } => {
-                let len = inventory_tab_items(self.inventory_tab).len();
-                let scrollable = overlays::inventory_scroll_limit(self.viewport_rows, len) > 0;
-                if scrollable {
-                    let _ = self.scroll_inventory(direction);
-                    self.inventory_hover_tab = None;
-                } else {
-                    self.cycle_inventory_tab(direction);
-                }
-                self.mode = Mode::Inventory { hover: None };
-            }
+            Mode::Inventory => self.inventory_wheel(direction, pos),
             Mode::Settings { .. } => {
                 self.adjust_selected_setting(direction);
             }
@@ -2406,19 +1668,7 @@ impl App {
                     }
                 }
             }
-            Mode::Inventory { hover } => {
-                self.inventory_hover_tab = overlays::inventory_tab_at(cols, rows, column, row);
-                let items_len = inventory_tab_items(self.inventory_tab).len();
-                let new_hover = overlays::inventory_slot_at(cols, rows, column, row)
-                    .map(|cell| (self.inventory_scroll + cell / 9) * 9 + cell % 9)
-                    .filter(|&index| index < items_len);
-                if let Some(index) = new_hover {
-                    self.inventory_cursor = index;
-                }
-                if new_hover != hover {
-                    self.mode = Mode::Inventory { hover: new_hover };
-                }
-            }
+            Mode::Inventory => {}
             Mode::Command {
                 input,
                 cursor_chars,
@@ -2500,32 +1750,7 @@ impl App {
                     self.close_help(from);
                 }
             }
-            Mode::Inventory { hover } => {
-                if let Some(index) = overlays::inventory_tab_at(cols, rows, column, row) {
-                    if index != self.inventory_tab {
-                        self.select_inventory_tab(index);
-                    }
-                    self.inventory_hover_tab = Some(index);
-                    self.mode = Mode::Inventory { hover: None };
-                    return AppSignal::Continue;
-                }
-                if let Some(cell) = overlays::inventory_slot_at(cols, rows, column, row) {
-                    let len = inventory_tab_items(self.inventory_tab).len();
-                    let index = (self.inventory_scroll + cell / 9) * 9 + cell % 9;
-                    if index < len {
-                        self.inventory_cursor = index;
-                        self.select_inventory_slot(index);
-                    }
-                    return AppSignal::Continue;
-                }
-                let inside = overlays::inventory_panel_rect(cols, rows).contains(column, row);
-                if !inside {
-                    self.enter_playing();
-                    audio::play(Sound::UiBack);
-                } else {
-                    self.mode = Mode::Inventory { hover };
-                }
-            }
+            Mode::Inventory => {}
             Mode::Command {
                 input,
                 cursor_chars,
@@ -2579,6 +1804,17 @@ impl App {
         AppSignal::Continue
     }
 
+    fn shift_down(&self) -> bool {
+        resolve_shift(
+            if self.ime_focused {
+                pointer::physical_shift_down()
+            } else {
+                None
+            },
+            self.modifiers,
+        )
+    }
+
     fn handle_playing_mouse(&mut self, mouse: MouseEvent) {
         let pos = (mouse.column, mouse.row);
         match mouse.kind {
@@ -2586,8 +1822,11 @@ impl App {
                 button @ (MouseButton::Left | MouseButton::Right | MouseButton::Middle),
             ) => {
                 self.last_mouse = Some(pos);
-                if button != MouseButton::Middle {
-                    self.begin_mouse_edit(button);
+                if button == MouseButton::Middle {
+                    self.pick_target();
+                } else {
+                    let shift = mouse.modifiers.contains(KeyModifiers::SHIFT) || self.shift_down();
+                    self.begin_mouse_edit(button, shift);
                 }
             }
             MouseEventKind::Drag(_) | MouseEventKind::Moved => {
@@ -2631,14 +1870,8 @@ impl App {
                     modifiers: KeyModifiers::empty(),
                 });
             }
-            pointer::PointerEvent::WheelUp => {
-                self.slot = (self.slot + 8) % 9;
-                self.refresh_target();
-            }
-            pointer::PointerEvent::WheelDown => {
-                self.slot = (self.slot + 1) % 9;
-                self.refresh_target();
-            }
+            pointer::PointerEvent::WheelUp => self.cycle_slot(-1),
+            pointer::PointerEvent::WheelDown => self.cycle_slot(1),
         }
         AppSignal::Continue
     }
@@ -2653,6 +1886,10 @@ impl App {
                 return self.handle_mouse_wheel(-1, (mouse.column, mouse.row))
             }
             _ => {}
+        }
+        if self.mode == Mode::Inventory {
+            self.handle_inventory_mouse(mouse);
+            return AppSignal::Continue;
         }
         if self.mode == Mode::Playing {
             self.handle_playing_mouse(mouse);
@@ -2685,11 +1922,6 @@ impl App {
         self.poll_save();
         self.sync_ime_mode();
         self.anim_time += dt;
-        let instant_fps = 1.0 / dt;
-        if instant_fps.is_finite() {
-            self.fps = self.fps * 0.90 + instant_fps * 0.10;
-        }
-
         if matches!(self.mode, Mode::Title) {
             if !self.time_frozen {
                 self.title_hour =
@@ -2719,14 +1951,7 @@ impl App {
                 self.player.yaw = (self.player.yaw + steer_x * 2.1 * dt).rem_euclid(TAU);
                 self.player.pitch = (self.player.pitch - steer_y * 1.45 * dt).clamp(-1.47, 1.47);
             }
-            let shift = resolve_shift(
-                if self.ime_focused {
-                    pointer::physical_shift_down()
-                } else {
-                    None
-                },
-                self.modifiers,
-            );
+            let shift = self.shift_down();
             let input = MoveInput {
                 forward: self.held_char('w') as i32 as f32 - self.held_char('s') as i32 as f32,
                 strafe: self.held_char('d') as i32 as f32 - self.held_char('a') as i32 as f32,
@@ -2810,333 +2035,6 @@ impl App {
         }
         self.sync_pointer_mode();
     }
-
-    fn render_scene_frame(&mut self, px_w: usize, px_h: usize, pixel_aspect: f32) {
-        let (camera, hour) = self.scene_for_mode();
-        self.renderer.render(
-            &self.world,
-            &camera,
-            px_w,
-            px_h,
-            pixel_aspect,
-            hour,
-            self.anim_time,
-        );
-        if self.mode == Mode::Playing {
-            if !self.target_fresh {
-                self.refresh_target();
-            }
-            self.target_fresh = false;
-            let outline = self.target.filter(|_| !self.hud_hidden);
-            let has_particles = !self.particles.is_empty();
-            if outline.is_some() || has_particles {
-                let basis = camera.basis(px_w, px_h, pixel_aspect);
-                if let Some(hit) = outline {
-                    draw_selection_outline(
-                        &mut self.renderer.pixels,
-                        px_w,
-                        px_h,
-                        &basis,
-                        &hit,
-                        self.anim_time,
-                    );
-                }
-                if has_particles {
-                    draw_particles(
-                        &mut self.renderer.pixels,
-                        px_w,
-                        px_h,
-                        &basis,
-                        &self.particles,
-                    );
-                }
-            }
-            if !self.hud_hidden {
-                draw_crosshair(&mut self.renderer.pixels, px_w, px_h);
-            }
-        }
-    }
-
-    pub fn render_world_pixels(&mut self, cols: usize, rows: usize) -> Vec<[u8; 3]> {
-        if cols == 0 || rows == 0 {
-            return Vec::new();
-        }
-        self.render_scene_frame(
-            self.glyphs.pixel_width(cols),
-            self.glyphs.pixel_height(rows),
-            self.glyphs.pixel_aspect(),
-        );
-        self.renderer.pixels.clone()
-    }
-
-    /// Square-pixel high-resolution frame for PPM previews (2× horizontal and 2× vertical sampling).
-    pub fn render_export_pixels(&mut self, cols: usize, rows: usize) -> Vec<[u8; 3]> {
-        if cols == 0 || rows == 0 {
-            return Vec::new();
-        }
-        self.render_scene_frame(cols * 2, rows * 4, 1.0);
-        self.renderer.pixels.clone()
-    }
-
-    pub fn render_to_canvas(&mut self, cols: usize, rows: usize) -> &Canvas {
-        if cols > 0 && rows > 0 {
-            self.viewport_cols = cols;
-            self.viewport_rows = rows;
-        }
-        if cols == 0 || rows == 0 {
-            self.canvas = Some(Canvas::new(cols, rows));
-            return self.canvas.as_ref().unwrap();
-        }
-        let size_matches = self
-            .canvas
-            .as_ref()
-            .is_some_and(|canvas| canvas.width == cols && canvas.height == rows);
-        if !size_matches {
-            self.canvas = Some(Canvas::new(cols, rows));
-        }
-        let mut canvas = self
-            .canvas
-            .take()
-            .unwrap_or_else(|| Canvas::new(cols, rows));
-        if cols == 0 || rows == 0 {
-            self.canvas = Some(canvas);
-            return self.canvas.as_ref().unwrap();
-        }
-        if cols < MIN_COLS || rows < MIN_ROWS {
-            crate::screens::draw_too_small(&mut canvas, cols, rows);
-            self.canvas = Some(canvas);
-            return self.canvas.as_ref().unwrap();
-        }
-
-        let canvas_started = Instant::now();
-        let px_w = self.glyphs.pixel_width(cols);
-        let px_h = self.glyphs.pixel_height(rows);
-        let pixel_aspect = self.glyphs.pixel_aspect();
-        let modal_scene = Self::is_modal_scene_mode(&self.mode);
-        let mut reused_scene = false;
-        if modal_scene {
-            let key = self.scene_cache_key(px_w, px_h, pixel_aspect);
-            let fresh = self.scene_cache.as_ref().is_some_and(|cache| {
-                cache.key == key
-                    && self.anim_time >= cache.rendered_at
-                    && self.anim_time - cache.rendered_at < MODAL_SCENE_REFRESH_SECS
-            });
-            if fresh {
-                if let Some(cache) = self.scene_cache.as_ref() {
-                    if self.renderer.pixels.len() != cache.pixels.len() {
-                        self.renderer.pixels.resize(cache.pixels.len(), [0; 3]);
-                    }
-                    self.renderer.pixels.copy_from_slice(&cache.pixels);
-                }
-                self.modal_cache_hits += 1;
-                reused_scene = true;
-            }
-        }
-        if !reused_scene {
-            self.render_scene_frame(px_w, px_h, pixel_aspect);
-            if modal_scene {
-                let key = self.scene_cache_key(px_w, px_h, pixel_aspect);
-                self.scene_cache = Some(SceneCache {
-                    key,
-                    rendered_at: self.anim_time,
-                    pixels: self.renderer.pixels.clone(),
-                });
-            }
-        }
-        let pixels_done = Instant::now();
-        let pixels = &self.renderer.pixels;
-        match self.glyphs {
-            GlyphMode::Half => {
-                pixels_to_canvas_parallel(&mut canvas, pixels, cols, rows * 2, self.renderer.pool())
-            }
-            GlyphMode::Quad => quadrant_pixels_to_canvas_parallel(
-                &mut canvas,
-                pixels,
-                cols * 2,
-                rows * 2,
-                self.renderer.pool(),
-            ),
-            GlyphMode::Octant => octant_pixels_to_canvas_parallel(
-                &mut canvas,
-                pixels,
-                cols * 2,
-                rows * 4,
-                self.renderer.pool(),
-            ),
-            GlyphMode::Braille => braille_pixels_to_canvas_parallel(
-                &mut canvas,
-                pixels,
-                cols * 2,
-                rows * 4,
-                self.renderer.pool(),
-            ),
-        }
-        let glyphs_done = Instant::now();
-        let in_playing = self.mode == Mode::Playing;
-        match &self.mode {
-            Mode::Title => {
-                let model = TitleModel {
-                    selection: self.title_selection,
-                    can_continue: self.can_continue,
-                    note: &self.title_note,
-                    time: self.anim_time,
-                };
-                draw_title(&mut canvas, &model);
-            }
-            Mode::Playing if self.hud_hidden => {}
-            Mode::Playing => {
-                let toast_model = self.toast.as_ref().map(|toast| ToastModel {
-                    text: &toast.text,
-                    tone: toast.tone,
-                    alpha: toast.alpha(),
-                });
-                let model = HudModel {
-                    octant: self.glyphs == GlyphMode::Octant,
-                    idle: self.hud_idle,
-                    world: &self.world,
-                    player: &self.player,
-                    target: self.target,
-                    hour: self.hour,
-                    frozen: self.time_frozen,
-                    page: self.page,
-                    slot: self.slot,
-                    toast: toast_model,
-                };
-                draw_hud(&mut canvas, &model);
-            }
-            Mode::Paused => {
-                let save_name = file_label(&self.save_path);
-                let model = PauseModel {
-                    selection: self.pause_selection,
-                    seed: self.seed,
-                    hour: self.hour,
-                    mined: self.mined,
-                    placed: self.placed,
-                    save_name: &save_name,
-                    status: self.save_status.as_deref(),
-                };
-                draw_pause(&mut canvas, &model);
-            }
-            Mode::ConfirmNew { selection, .. } => {
-                let backup_name = backup_path(&self.save_path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "world.backup.octo".to_string());
-                let note = if Canvas::text_width(&backup_name) <= 26 {
-                    format!("旧世界将备份为 {backup_name}")
-                } else {
-                    "旧世界会先安全备份，再开始新旅程。".to_string()
-                };
-                let model = ConfirmModel {
-                    selection: *selection,
-                    seed: self.pending_confirm_seed,
-                    backup_note: &note,
-                };
-                draw_confirm_new(&mut canvas, &model);
-            }
-            Mode::Help { from } => {
-                draw_help(&mut canvas, help_return_label(*from));
-            }
-            Mode::Inventory { hover } => {
-                let page = self.page.min(PALETTE_PAGES - 1);
-                let slot = self.slot.min(8);
-                let block = palette_block(page, slot)
-                    .or_else(|| {
-                        (0..9usize)
-                            .rev()
-                            .find_map(|index| palette_block(page, index))
-                    })
-                    .unwrap_or(HOTBARS[0][0]);
-                let view = overlays::InventoryView {
-                    hover: *hover,
-                    hover_tab: self.inventory_hover_tab,
-                    selected_block: block,
-                    tab: self.inventory_tab,
-                    cursor: self.inventory_cursor,
-                    scroll_row: self.inventory_scroll,
-                    octant: self.glyphs == GlyphMode::Octant,
-                };
-                overlays::draw_inventory(&mut canvas, &view);
-            }
-            Mode::Command {
-                input,
-                cursor_chars,
-                feedback,
-                hover,
-                selected,
-            } => {
-                let matches = self.command_matches_for(input, *selected);
-                let suggestions: Vec<CommandSuggestion> = matches
-                    .iter()
-                    .map(|&index| {
-                        let spec = &commands::COMMAND_SPECS[index];
-                        CommandSuggestion {
-                            usage: spec.usage,
-                            summary: spec.summary,
-                        }
-                    })
-                    .collect();
-                let highlight = hover.or(*selected).filter(|pos| *pos < suggestions.len());
-                let model = CommandViewModel {
-                    input,
-                    cursor_chars: *cursor_chars,
-                    suggestions: &suggestions,
-                    hover: highlight,
-                    feedback: feedback.as_deref(),
-                };
-                overlays::draw_command(&mut canvas, &model);
-            }
-            Mode::Settings { .. } => {
-                let quality = self.settings.render_quality.label_zh();
-                let pack = self.texture_pack_label(&self.settings.texture_pack);
-                let model = overlays::SettingsViewModel {
-                    selection: self.settings_selection.min(overlays::SETTINGS_ROWS - 1),
-                    view_distance: self.settings.view_distance,
-                    quality,
-                    sound_on: self.sound_on,
-                    volume: self.settings.volume,
-                    pack: &pack,
-                    status: self.settings_status.as_deref(),
-                };
-                overlays::draw_settings(&mut canvas, &model);
-            }
-        }
-        if !in_playing
-            || (self.hud_hidden
-                && self
-                    .toast
-                    .as_ref()
-                    .is_some_and(|t| t.tone == ToastTone::Warn))
-        {
-            if let Some(toast) = &self.toast {
-                let model = ToastModel {
-                    text: &toast.text,
-                    tone: toast.tone,
-                    alpha: toast.alpha(),
-                };
-                screens::draw_toast_overlay(&mut canvas, &model);
-            }
-        }
-        let finished = Instant::now();
-        self.frame_profile = FrameProfile {
-            render: if reused_scene {
-                RenderProfile {
-                    primary_ms: 0.0,
-                    resolve_ms: 0.0,
-                    antialias_ms: 0.0,
-                }
-            } else {
-                self.renderer.profile
-            },
-            world_pixels_ms: (pixels_done - canvas_started).as_secs_f64() * 1000.0,
-            glyphs_ms: (glyphs_done - pixels_done).as_secs_f64() * 1000.0,
-            ui_ms: (finished - glyphs_done).as_secs_f64() * 1000.0,
-            canvas_ms: (finished - canvas_started).as_secs_f64() * 1000.0,
-            ansi_ms: self.frame_profile.ansi_ms,
-        };
-        self.canvas = Some(canvas);
-        self.canvas.as_ref().unwrap()
-    }
 }
 
 fn resolve_shift(physical: Option<bool>, modifiers: KeyModifiers) -> bool {
@@ -3148,52 +2046,6 @@ fn canonical_key(code: KeyCode) -> KeyCode {
         KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
         other => other,
     }
-}
-
-fn char_to_byte_index(text: &str, char_index: usize) -> usize {
-    text.char_indices()
-        .nth(char_index)
-        .map(|(index, _)| index)
-        .unwrap_or(text.len())
-}
-
-fn insert_text_at(text: &mut String, cursor_chars: &mut usize, insert: &str) {
-    let count = text.chars().count();
-    *cursor_chars = (*cursor_chars).min(count);
-    let byte_index = char_to_byte_index(text, *cursor_chars);
-    text.insert_str(byte_index, insert);
-    *cursor_chars += insert.chars().count();
-}
-
-fn remove_char_before(text: &mut String, cursor_chars: &mut usize) {
-    if *cursor_chars == 0 {
-        return;
-    }
-    let start = char_to_byte_index(text, *cursor_chars - 1);
-    let end = char_to_byte_index(text, *cursor_chars);
-    text.replace_range(start..end, "");
-    *cursor_chars -= 1;
-}
-
-fn remove_char_at(text: &mut String, cursor_chars: usize) {
-    if cursor_chars >= text.chars().count() {
-        return;
-    }
-    let start = char_to_byte_index(text, cursor_chars);
-    let end = char_to_byte_index(text, cursor_chars + 1);
-    text.replace_range(start..end, "");
-}
-
-fn sanitize_single_line(text: &str) -> String {
-    let mut out = String::new();
-    for ch in text.chars() {
-        if matches!(ch, '\r' | '\n' | '\t') {
-            out.push(' ');
-        } else if !ch.is_control() {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 fn help_return_label(from: HelpFrom) -> &'static str {
@@ -3239,3 +2091,19 @@ pub fn random_seed_excluding(previous: u64) -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+// Keep earlier backups (including the original v4 file) through later world changes.
+fn next_backup_path(path: &Path) -> PathBuf {
+    let primary = backup_path(path);
+    if !primary.is_file() {
+        return primary;
+    }
+    let stem = primary.file_stem().unwrap().to_string_lossy();
+    for n in 2.. {
+        let next = primary.with_file_name(format!("{stem}-{n}.octo"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    unreachable!()
+}

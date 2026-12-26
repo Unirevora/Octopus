@@ -29,13 +29,13 @@ pub struct PackInfo {
     pub warnings: Vec<String>,
 }
 
-struct TextureTile {
+pub(crate) struct TextureTile {
     texels: [Texel; 256],
 }
 
 impl TextureTile {
     #[inline]
-    fn sample(&self, tx: usize, ty: usize) -> Texel {
+    pub(crate) fn sample(&self, tx: usize, ty: usize) -> Texel {
         self.texels[ty.clamp(0, 15) * 16 + tx.clamp(0, 15)]
     }
 
@@ -109,7 +109,7 @@ impl Tint {
 }
 
 #[inline]
-fn tint_for(block: u8, slot: usize) -> Tint {
+fn tint_for(block: BlockId, slot: usize) -> Tint {
     match (block, slot) {
         (GRASS, 2) => Tint::Grass,
         (LEAVES, _) => Tint::OakLeaves,
@@ -173,6 +173,7 @@ impl TexturePack {
         };
         // Shared alias lists bind once, including their misses in partial packs.
         let mut resolved = HashMap::new();
+        let mut rotations = HashMap::new();
         for block in 1..BLOCK_COUNT {
             let spec = block_spec(block);
             for slot in 0..FACE_SLOTS {
@@ -182,7 +183,21 @@ impl TexturePack {
                     .entry((names, tint))
                     .or_insert_with(|| resolve(&mut pack, names, tint));
                 if let Some(tile) = tile {
-                    pack.bindings[block as usize][slot] = tile as i16;
+                    let rotated =
+                        beam(block).is_some_and(|(_, axis)| rotate_grain(axis, (slot / 2) as u8));
+                    let index = if rotated {
+                        *rotations.entry(tile).or_insert_with(|| {
+                            let texels = std::array::from_fn(|i| {
+                                pack.tiles[tile].sample(i / 16, 15 - i % 16)
+                            });
+                            let next = pack.tiles.len();
+                            pack.tiles.push(TextureTile { texels });
+                            next
+                        })
+                    } else {
+                        tile
+                    };
+                    pack.bindings[block as usize][slot] = index as i16;
                     pack.bound_faces += 1;
                 } else {
                     pack.missing_faces += 1;
@@ -310,19 +325,30 @@ impl TexturePack {
     }
 
     #[inline]
-    pub fn sample(&self, block: u8, face: FaceInfo, tx: usize, ty: usize) -> Option<Texel> {
-        let row = self.bindings.get(block as usize)?;
-        let binding = row[face_slot(face)];
-        if binding < 0 {
-            return None;
-        }
-        Some(self.tiles[binding as usize].sample(tx, ty))
+    pub fn sample(&self, block: BlockId, face: FaceInfo, tx: usize, ty: usize) -> Option<Texel> {
+        self.tile(block, face).map(|tile| tile.sample(tx, ty))
     }
 
     #[inline]
-    pub fn has_block(&self, block: u8) -> bool {
+    pub(crate) fn tile(&self, block: BlockId, face: FaceInfo) -> Option<&TextureTile> {
+        let slot = if shape(block) == Shape::Door {
+            // The two door panels occupy different cells but share one catalog ID.
+            if state(block) & 8 != 0 {
+                2
+            } else {
+                3
+            }
+        } else {
+            face_slot(face)
+        };
+        let index = self.bindings.get(canonical(block) as usize)?[slot];
+        (index >= 0).then(|| &self.tiles[index as usize])
+    }
+
+    #[inline]
+    pub fn has_block(&self, block: BlockId) -> bool {
         self.bindings
-            .get(block as usize)
+            .get(canonical(block) as usize)
             .is_some_and(|row| row.iter().any(|&binding| binding >= 0))
     }
 
@@ -349,7 +375,7 @@ impl TexturePack {
 }
 
 #[inline]
-fn face_slot(face: FaceInfo) -> usize {
+pub(crate) fn face_slot(face: FaceInfo) -> usize {
     face.axis.min(2) as usize * 2 + usize::from(face.neg)
 }
 
@@ -627,6 +653,8 @@ mod tests {
             [255, 255, 0, 255]
         });
         let pack = TexturePack::load(&root.0).unwrap();
+        assert!(pack.tile(GRASS, TOP).is_some());
+        assert!(pack.tile(GRASS, FaceInfo { axis: 1, neg: true }).is_none());
         let top = pack.sample(GRASS, TOP, 3, 4).unwrap();
         assert!(close(top.color.x, 1.0) && close(top.color.y, 0.0));
         let side = pack.sample(GRASS, SIDE, 8, 8).unwrap();
@@ -664,7 +692,7 @@ mod tests {
 
     #[test]
     fn colored_blocks_map_modern_and_legacy_texture_names() {
-        let wools: &[(u8, &str, &str)] = &[
+        let wools: &[(BlockId, &str, &str)] = &[
             (ORANGE_WOOL, "orange_wool", "wool_colored_orange"),
             (MAGENTA_WOOL, "magenta_wool", "wool_colored_magenta"),
             (
@@ -690,7 +718,7 @@ mod tests {
             }
         }
 
-        let glasses: &[(u8, &str, &str)] = &[
+        let glasses: &[(BlockId, &str, &str)] = &[
             (WHITE_STAINED_GLASS, "white_stained_glass", "glass_white"),
             (ORANGE_STAINED_GLASS, "orange_stained_glass", "glass_orange"),
             (
@@ -909,6 +937,74 @@ mod tests {
     }
 
     #[test]
+    fn stateful_shapes_share_base_tiles_but_keep_distinct_door_panels() {
+        let root = TempDirectory::new("shaped");
+        for (name, rgba) in [
+            ("oak_planks", [255, 0, 0, 255]),
+            ("oak_door_bottom", [0, 255, 0, 255]),
+            ("oak_door_top", [0, 0, 255, 255]),
+            ("oak_trapdoor", [96, 0, 0, 255]),
+            ("red_stained_glass", [255, 0, 0, 73]),
+            ("red_stained_glass_pane_top", [0, 0, 255, 255]),
+            ("iron_bars", [32, 32, 32, 0]),
+        ] {
+            write_png(&root.0.join(format!("{name}.png")), 16, 16, |_, _| rgba);
+        }
+        let pack = TexturePack::load(&root.0).unwrap();
+        let tile = |id, face| pack.sample(id, face, 4, 7).unwrap();
+        for id in [OAK_SLAB, OAK_STAIRS, OAK_FENCE, OAK_FENCE_GATE] {
+            assert_eq!(tile(with_state(id, 7), SIDE).color.x, 1.);
+        }
+        for flags in 0..=31 {
+            let id = with_state(OAK_DOOR, flags);
+            assert!(pack.has_block(id));
+            let color = tile(id, SIDE).color;
+            assert_eq!(color.z, if flags & 8 != 0 { 1. } else { 0. });
+            assert_eq!(color.y, if flags & 8 != 0 { 0. } else { 1. });
+        }
+        assert!(close(
+            tile(with_state(OAK_TRAPDOOR, 15), SIDE).color.x,
+            96. / 255.
+        ));
+        assert!(close(
+            tile(with_state(RED_STAINED_GLASS_PANE, 1), SIDE).alpha,
+            73. / 255.
+        ));
+        assert_eq!(tile(with_state(RED_STAINED_GLASS_PANE, 1), TOP).color.z, 1.);
+        assert_eq!(tile(IRON_BARS, SIDE).alpha, 0.);
+    }
+
+    #[test]
+    fn horizontal_beams_rotate_custom_tiles_and_position_their_ends() {
+        let root = TempDirectory::new("beams");
+        write_png(&root.0.join("oak_log.png"), 16, 16, |x, _| {
+            [x as u8 * 17, 0, 0, 255]
+        });
+        write_png(&root.0.join("oak_log_top.png"), 16, 16, |_, _| {
+            [0, 255, 0, 255]
+        });
+        let pack = TexturePack::load(&root.0).unwrap();
+        for (id, axis) in [(OAK_LOG_X, 0), (OAK_LOG_Z, 2)] {
+            for normal in 0..3 {
+                for neg in [false, true] {
+                    let face = FaceInfo { axis: normal, neg };
+                    let color = pack.sample(id, face, 3, 12).unwrap().color;
+                    if normal == axis {
+                        assert!(close(color.y, 1.0));
+                    } else {
+                        let rotated = normal != 1 || axis == 0;
+                        assert!(close(color.x, if rotated { 0.8 } else { 0.2 }));
+                    }
+                }
+            }
+        }
+        assert!(close(
+            pack.sample(OAK_WOOD, TOP, 3, 12).unwrap().color.x,
+            0.2
+        ));
+    }
+
+    #[test]
     fn building_expansion_loads_directional_trim_and_highest_id_from_pack() {
         let root = TempDirectory::new("trim-faces");
         let modern = root.0.join("assets/minecraft/textures/block");
@@ -924,6 +1020,12 @@ mod tests {
             ("chiseled_bookshelf_empty", red),
             ("chiseled_bookshelf_side", blue),
             ("black_glazed_terracotta", green),
+            ("copper_ore", blue),
+            ("redstone_ore", red),
+            ("barrel_top", green),
+            ("barrel_side", blue),
+            ("oxidized_copper_bulb_lit", red),
+            ("oxidized_copper_bulb", green),
         ] {
             write_png(&modern.join(format!("{name}.png")), 1, 1, |_, _| color);
         }
@@ -935,7 +1037,24 @@ mod tests {
         assert!(close(pack.sample(205, SIDE, 0, 0).unwrap().color.y, 1.0));
         assert!(close(pack.sample(234, SIDE, 0, 0).unwrap().color.x, 1.0));
         assert!(close(pack.sample(254, SIDE, 0, 0).unwrap().color.y, 1.0));
-        assert!(pack.sample(255, SIDE, 0, 0).is_none());
+        assert!(close(
+            pack.sample(COPPER_ORE, SIDE, 0, 0).unwrap().color.z,
+            1.0
+        ));
+        assert!(close(
+            pack.sample(REDSTONE_ORE, SIDE, 0, 0).unwrap().color.x,
+            1.0
+        ));
+        assert!(close(pack.sample(BARREL, TOP, 0, 0).unwrap().color.y, 1.0));
+        assert!(close(pack.sample(BARREL, SIDE, 0, 0).unwrap().color.z, 1.0));
+        assert!(close(
+            pack.sample(OXIDIZED_COPPER_BULB, SIDE, 0, 0)
+                .unwrap()
+                .color
+                .x,
+            1.0
+        ));
+        assert!(pack.sample(EMPTY_SLOT, SIDE, 0, 0).is_none());
     }
 
     #[test]

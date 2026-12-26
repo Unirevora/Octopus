@@ -273,7 +273,7 @@ mod platform {
     }
 
     pub fn set_command_mode(command: bool) {
-        if cfg!(test) {
+        if cfg!(test) || crate::live_test_duration().is_some() {
             return;
         }
         let window = foreground_terminal();
@@ -303,7 +303,7 @@ mod platform {
     }
 
     pub fn restore() {
-        if cfg!(test) {
+        if cfg!(test) || crate::live_test_duration().is_some() {
             return;
         }
         let window = TERMINAL_WINDOW.load(Ordering::Relaxed) as Hwnd;
@@ -315,7 +315,7 @@ mod platform {
     }
 
     pub fn restore_on_blur() {
-        if cfg!(test) {
+        if cfg!(test) || crate::live_test_duration().is_some() {
             return;
         }
         if BLUR_RESTORE_DONE.load(Ordering::Relaxed) {
@@ -347,7 +347,7 @@ mod platform {
     }
 
     pub fn terminal_focused() -> bool {
-        if cfg!(test) {
+        if cfg!(test) || crate::live_test_duration().is_some() {
             return true;
         }
         let foreground = foreground_terminal();

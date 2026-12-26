@@ -31,7 +31,7 @@ impl App {
             flying: self.player.flying,
             hour: self.hour,
             time_frozen: self.time_frozen,
-            page: self.page,
+            hotbar: self.hotbar,
             slot: self.slot,
             mined: self.mined,
             placed: self.placed,
@@ -49,7 +49,7 @@ impl App {
                 base_revision,
                 overrides: edits.to_vec(),
             },
-            None => SaveData::Full(self.world.blocks_raw().to_vec()),
+            None => SaveData::Full(self.world.snapshot()),
         };
         SaveJob {
             path: self.save_path.clone(),
@@ -89,7 +89,7 @@ impl App {
             }
         }
         if self.backup_pending && self.save_path.exists() {
-            let backup = backup_path(&self.save_path);
+            let backup = next_backup_path(&self.save_path);
             if let Err(err) = backup_world(&self.save_path, &backup) {
                 if flavor == SaveFlavor::Explicit && !self.exit_save_failed {
                     let message = format!("备份旧存档失败：{err}");
@@ -200,13 +200,20 @@ impl App {
         self.finish_save(received)
     }
 
-    pub(super) fn request_save_async(&mut self, explicit: bool) -> bool {
+    fn save_enabled(&mut self, explicit: bool) -> bool {
         if self.no_save {
             if explicit {
                 self.save_status = Some("不存档模式：进度不会写入磁盘".to_string());
                 self.toast("不存档模式：进度不会写入磁盘", ToastTone::Warn);
                 audio::play(Sound::CommandError);
             }
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn request_save_async(&mut self, explicit: bool) -> bool {
+        if !self.save_enabled(explicit) {
             return false;
         }
         self.poll_save();
@@ -227,12 +234,7 @@ impl App {
     }
 
     pub(super) fn save_current(&mut self, explicit: bool) -> bool {
-        if self.no_save {
-            if explicit {
-                self.save_status = Some("不存档模式：进度不会写入磁盘".to_string());
-                self.toast("不存档模式：进度不会写入磁盘", ToastTone::Warn);
-                audio::play(Sound::CommandError);
-            }
+        if !self.save_enabled(explicit) {
             return false;
         }
         // The synchronous snapshot includes any queued edits and metadata.

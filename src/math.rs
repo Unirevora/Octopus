@@ -378,25 +378,6 @@ impl Perlin {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn fbm3(&self, x: f32, y: f32, z: f32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {
-        let mut amplitude = 1.0;
-        let mut frequency = 1.0;
-        let mut sum = 0.0;
-        let mut norm = 0.0;
-        for _ in 0..octaves {
-            sum += self.noise3(x * frequency, y * frequency, z * frequency) * amplitude;
-            norm += amplitude;
-            amplitude *= gain;
-            frequency *= lacunarity;
-        }
-        if norm > 0.0 {
-            sum / norm
-        } else {
-            0.0
-        }
-    }
-
     /// Layered ridges, normalized to [0, 1]. Sharp crests are close to 1.
     pub fn ridged2(&self, x: f32, y: f32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {
         let mut amplitude = 1.0;

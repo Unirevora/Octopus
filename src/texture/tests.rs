@@ -24,7 +24,7 @@ fn mean_color(colors: &[Vec3]) -> Vec3 {
     sum / colors.len() as f32
 }
 
-fn grid_texels(block: u8, face: FaceInfo, bx: i32, by: i32, bz: i32) -> Vec<Texel> {
+fn grid_texels(block: BlockId, face: FaceInfo, bx: i32, by: i32, bz: i32) -> Vec<Texel> {
     let mut out = Vec::with_capacity(256);
     for ty in 0..16 {
         for tx in 0..16 {
@@ -40,7 +40,7 @@ fn grid_texels(block: u8, face: FaceInfo, bx: i32, by: i32, bz: i32) -> Vec<Texe
     out
 }
 
-fn grid_colors(block: u8, face: FaceInfo, bx: i32, by: i32, bz: i32) -> Vec<Vec3> {
+fn grid_colors(block: BlockId, face: FaceInfo, bx: i32, by: i32, bz: i32) -> Vec<Vec3> {
     grid_texels(block, face, bx, by, bz)
         .into_iter()
         .map(|t| t.color)
@@ -855,7 +855,10 @@ fn ui_outputs_are_finite_consistent_and_palette_controlled() {
         ICE,
     ];
     for block in 1..COUNT {
-        if !transparent.contains(&block) && !is_stained_glass(block) {
+        if !transparent.contains(&block)
+            && !matches!(shape(block), Shape::Door | Shape::Trapdoor | Shape::Pane)
+            && !is_stained_glass(block)
+        {
             for t in grid_texels(block, SIDE_Z, 2, -1, 5) {
                 assert_eq!(t.alpha, 1.0);
                 assert_finite_in_range(t.color);
@@ -963,6 +966,15 @@ fn all_texture_pixels_match_pinned_fnv_hash() {
         if block == EXPANSION_START {
             assert_eq!(hash, 0x7f30_a2a0_c35a_02ef, "legacy pixels");
         }
+        if block == SHAPE_START {
+            assert_eq!(hash, 0xbd87_6ad4_bc3a_4b11, "first 509 IDs");
+        }
+        if block == OAK_WOOD {
+            assert_eq!(hash, 0xd4cd_56ca_787d_f422, "first 322 IDs");
+        }
+        if block == COPPER_ORE {
+            assert_eq!(hash, 0x24d9_a04a_02cf_7bf5, "first 255 IDs");
+        }
         if block == POLISHED_TUFF {
             assert_eq!(hash, 0x1f39_c0fc_d894_9e7b, "first expansion pixels");
         }
@@ -1000,14 +1012,14 @@ fn all_texture_pixels_match_pinned_fnv_hash() {
             }
         }
     }
-    assert_eq!(hash, 0x24d9_a04a_02cf_7bf5, "extended atlas");
+    assert_eq!(hash, 0x81e8_51d1_d1eb_26b6, "extended atlas");
 }
 
 #[test]
 fn expansion_has_textured_building_materials_and_directional_faces() {
     use std::collections::HashSet;
     let mut faces = HashSet::new();
-    for block in EXPANSION_START..COUNT {
+    for block in EXPANSION_START..SHAPE_START {
         let texels = grid_texels(block, SIDE_Z, 0, 0, 0);
         let mut signature = 0xcbf2_9ce4_8422_2325u64;
         for t in &texels {
@@ -1035,6 +1047,96 @@ fn expansion_has_textured_building_materials_and_directional_faces() {
 }
 
 #[test]
+fn turned_panels_keep_handles_opposite_their_world_hinges() {
+    for facing in 0..4 {
+        let reverse = facing >= 2;
+        let hinge = if reverse { 15 } else { 0 };
+        let open_hinge = if matches!(facing, 1 | 2) { 15 } else { 0 };
+        for right in [0, 16] {
+            let shut = with_state(OAK_DOOR, facing | right);
+            let open = with_state(shut, facing | right | 4);
+            let shut_hinge = if right == 0 { hinge } else { 15 - hinge };
+            assert_eq!(panel_uv(shut, SIDE_Z, shut_hinge, 6), (0, 6));
+            assert_eq!(panel_uv(open, SIDE_Z, open_hinge, 6), (0, 6));
+        }
+        assert_eq!(
+            panel_uv(with_state(OAK_TRAPDOOR, facing | 4), SIDE_Z, 6, 15).1,
+            0
+        );
+        assert_eq!(
+            panel_uv(with_state(OAK_TRAPDOOR, facing | 12), SIDE_Z, 6, 0).1,
+            0
+        );
+    }
+}
+
+#[test]
+fn all_placed_shape_states_sample_valid_texels_and_preserve_openings() {
+    for id in SHAPE_START..COUNT {
+        for mask in 0..32 {
+            let placed = with_state(id, mask);
+            if state(placed) != mask {
+                continue;
+            }
+            for (axis, neg) in [(0, false), (1, true), (2, false)] {
+                let face = FaceInfo { axis, neg };
+                for distance in [0.5, 3., 13.] {
+                    let texel = filtered(placed, face, (0.28, 0.31), (11, 17, 22), distance);
+                    assert_finite_in_range(texel.color);
+                    assert!((0.0..=1.).contains(&texel.alpha));
+                    assert_ne!(
+                        texel.color,
+                        Vec3::new(1., 0., 1.),
+                        "missing texture {id} flags {mask}"
+                    );
+                }
+            }
+        }
+    }
+    for (id, face) in [
+        (with_state(OAK_DOOR, 8), SIDE_Z),
+        (OAK_TRAPDOOR, TOP),
+        (IRON_BARS, SIDE_Z),
+    ] {
+        let panel = grid_texels(id, face, 0, 0, 0);
+        assert!(panel.iter().any(|texel| texel.alpha == 0.));
+        assert!(panel.iter().any(|texel| texel.alpha == 1.));
+    }
+    for id in GLASS_PANE..=BLACK_STAINED_GLASS_PANE {
+        let glass = grid_texels(with_state(id, 1), SIDE_Z, 0, 0, 0);
+        assert!(glass
+            .iter()
+            .any(|texel| texel.alpha > 0. && texel.alpha < 1.));
+    }
+}
+
+#[test]
+fn shulkers_keep_their_dye_and_beams_keep_their_end_grain() {
+    let mut pigments = std::collections::HashSet::new();
+    for id in SHULKER_BOX..=BLACK_SHULKER_BOX {
+        let tile = grid_colors(id, SIDE_Z, 0, 0, 0);
+        let base = material(id).unwrap().base_rgb;
+        assert!(pigments.insert(base), "duplicate shulker pigment {id}");
+        let mean = mean_color(&tile);
+        let rgb = Vec3::new(
+            ((base >> 16) & 255) as f32,
+            ((base >> 8) & 255) as f32,
+            (base & 255) as f32,
+        ) / 255.;
+        assert!((mean - rgb).length_squared() < 0.035);
+    }
+    assert_eq!(pigments.len(), 17);
+    for id in OAK_LOG_X..=HAY_BLOCK_Z {
+        let (source, axis) = beam(id).unwrap();
+        let end = FaceInfo { axis, neg: false };
+        assert_eq!(
+            grid_colors(id, end, 0, 0, 0),
+            grid_colors(source, TOP, 0, 0, 0)
+        );
+    }
+}
+
+#[test]
 fn building_expansion_has_end_grain_and_distinct_glaze_patterns() {
     // 205 is stripped oak. The exposed cross-section and vertical grain
     // must remain different even when no external resource pack is installed.
@@ -1058,7 +1160,7 @@ fn building_expansion_has_end_grain_and_distinct_glaze_patterns() {
 
 #[test]
 fn positional_procedural_mips_match_their_block_instance() {
-    fn expected_mean(block: u8, face: FaceInfo, pos: (i32, i32, i32)) -> Texel {
+    fn expected_mean(block: BlockId, face: FaceInfo, pos: (i32, i32, i32)) -> Texel {
         let mut color = Vec3::ZERO;
         let mut alpha = 0.0f32;
         for y in 0..16 {
@@ -1097,4 +1199,58 @@ fn positional_procedural_mips_match_their_block_instance() {
     assert_eq!(actual_a.alpha.to_bits(), expected_a.alpha.to_bits());
     assert_eq!(actual_b.color, expected_b.color);
     assert_eq!(actual_b.alpha.to_bits(), expected_b.alpha.to_bits());
+}
+
+/// Run this test alone in a fresh process. Each pass samples the same 4,096
+/// distinct faces. Includes hash verification, no ray tracing or ANSI output.
+#[test]
+#[ignore = "manual release benchmark for procedural texture filtering"]
+fn benchmark_procedural_mips() {
+    use crate::math::hash2_i;
+    use std::time::Instant;
+
+    fn sweep() -> u64 {
+        let ids = [GRASS, STONE, LOG, LEAVES, PLANKS, SAND, DIRT, WATER];
+        let mut digest = 0_u64;
+        for y in 0..64 {
+            for x in 0..64 {
+                let k = hash2_i(x, y, 100);
+                let face = FaceInfo {
+                    axis: (k % 3) as u8,
+                    neg: k & 8 == 0,
+                };
+                let id = ids[(k >> 7 & 7) as usize];
+                let uv = ((k & 255) as f32 / 255., (k >> 8 & 255) as f32 / 255.);
+                let pos = (x + 1024, 20 + ((k >> 21) & 15) as i32, y + 1024);
+                let t = filtered(id, face, uv, pos, (k >> 16 & 15) as f32 + 1.2);
+                for channel in [t.color.x, t.color.y, t.color.z, t.alpha] {
+                    digest = digest
+                        .wrapping_mul(31)
+                        .wrapping_add(channel.to_bits() as u64);
+                }
+            }
+        }
+        std::hint::black_box(digest)
+    }
+
+    // Recorded with the original eight-entry renderer and the same inputs.
+    const EXPECTED: u64 = 0x03a1_1511_5ae7_daef;
+    assert!(TEXTURE_PACK.get().is_none());
+    let timed_pass = || {
+        let start = Instant::now();
+        let digest = sweep();
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(digest, EXPECTED);
+        ms
+    };
+    let cold = timed_pass();
+    let mut warm = [0.0; 15];
+    for ms in &mut warm {
+        *ms = timed_pass();
+    }
+    warm.sort_unstable_by(f64::total_cmp);
+    println!(
+        "4096 procedural faces · cold {cold:.4} ms · 15 warm passes P50 {:.4} ms / P95 {:.4} ms · digest {EXPECTED:016x}",
+        warm[7], warm[14]
+    );
 }

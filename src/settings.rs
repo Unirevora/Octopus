@@ -185,11 +185,6 @@ impl Settings {
         .normalized())
     }
 
-    #[allow(dead_code)]
-    pub fn save(&self) -> io::Result<()> {
-        self.save_to(&Self::path())
-    }
-
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
         let normalized = self.clone().normalized();
         if let Some(parent) = path.parent() {

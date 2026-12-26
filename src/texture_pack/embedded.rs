@@ -47,7 +47,12 @@ pub(super) fn load(mut input: &[u8]) -> Result<TexturePack, String> {
     let mut pack = TexturePack::bind(
         format!("Minecraft Java {version}"),
         |pack, aliases, tint| {
-            let name = *aliases.first()?;
+            let canonical = *aliases.first()?;
+            let name = if textures.contains_key(canonical) {
+                canonical
+            } else {
+                container::legacy_equivalent(canonical)?
+            };
             let bytes = *textures.get(name)?;
             *cache
                 .entry((name, tint))
@@ -129,8 +134,22 @@ mod tests {
         };
         assert!(pack.sample(AIR, face, 0, 0).is_none());
         assert!(pack.sample(EMPTY_SLOT, face, 0, 0).is_none());
-        assert!(pack.sample(LAST_BLOCK_ID, face, 0, 0).is_some());
+        for id in COPPER_ORE..=LAST_BLOCK_ID {
+            for axis in 0..3 {
+                for neg in [false, true] {
+                    let face = FaceInfo { axis, neg };
+                    assert!(
+                        pack.sample(id, face, 0, 0).is_some(),
+                        "ID {id} face {face:?}"
+                    );
+                }
+            }
+        }
+        let partial = load(&fixture(Some("copper_ore")));
+        assert!(partial.err().unwrap().contains("6 个方块面缺失"));
         let partial = load(&fixture(Some("oak_log_top")));
-        assert!(partial.err().unwrap().contains("2 个方块面缺失"));
+        assert!(partial.err().unwrap().contains("6 个方块面缺失"));
+        let older = load(&fixture(Some("poplar_log_top"))).expect("allowed poplar substitution");
+        assert_eq!(older.info().missing_faces, 0);
     }
 }

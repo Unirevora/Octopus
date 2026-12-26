@@ -1,541 +1,227 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
+//! First build the relief and drain it, then decide climate, soils and
+//! underground rock. A final, ordered pass grows canopy over rooted plants.
+use super::{region, NoiseSet, World, SEA_LEVEL, WORLD_X, WORLD_Y, WORLD_Z};
 use crate::block::*;
-use crate::math::{hash2_i, hash3_i, hash_u32, hash_unit, smoothstep};
+use crate::math::{hash2_i, Perlin};
 use crate::parallel::WorkerPool;
+use std::sync::Mutex;
+mod karst;
+mod land;
+mod outcrops;
+mod sediment;
+mod watershed;
+mod woodland;
 
-use super::biome::*;
-use super::column::{classify_column, fill_column, Column, KIND_GRASS, KIND_SAND, KIND_SNOW};
-use super::flora::*;
-use super::hydrology::{build_rain_shadow, erode_heights, rain_shadow_at};
-use super::rivers::{build_river_network, RIVER_CHANNEL};
-use super::terrain::{NoiseSet, TerrainSample};
-use super::{World, SEA_LEVEL, WORLD_X, WORLD_Y, WORLD_Z};
+#[derive(Clone, Copy, Default)]
+struct Site {
+    y: u8,
+    water: u8,
+    region: u8,
+    soil: u8,
+    slope: u8,
+}
+const AREA: usize = WORLD_X * WORLD_Z;
 
-fn generation_threads() -> usize {
-    let auto = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    if cfg!(test) {
-        auto.clamp(1, 8)
-    } else {
-        auto.clamp(1, 32)
-    }
+pub(super) fn index(x: usize, y: usize, z: usize) -> usize {
+    y * AREA + z * WORLD_X + x
 }
 
-fn tree_density(biome: u8) -> f32 {
-    match biome {
-        BIOME_JUNGLE => 0.58,
-        BIOME_FOREST => 0.44,
-        BIOME_SWAMP => 0.36,
-        BIOME_TAIGA => 0.38,
-        BIOME_SNOWLANDS => 0.09,
-        BIOME_SAVANNA => 0.14,
-        BIOME_MEADOWS => 0.058,
-        BIOME_HIGHLANDS => 0.055,
-        _ => 0.0,
-    }
+fn byte(block: BlockId) -> u8 {
+    assert!(block < u8::MAX as BlockId);
+    block as u8
+}
+
+// Rows of voxels live in separate horizontal slices. Dispatch disjoint
+// slices instead of sharing a writable pointer between worker threads.
+fn rows<T: Send>(
+    pool: &WorkerPool,
+    items: impl Iterator<Item = T> + Send,
+    f: impl Fn(usize, T) + Sync,
+) {
+    let iter = Mutex::new(items.enumerate());
+    pool.execute(|_| loop {
+        let Some((z, item)) = iter.lock().unwrap().next() else {
+            break;
+        };
+        f(z, item);
+    });
+}
+fn cross_sections(blocks: &mut [u8]) -> impl Iterator<Item = [&mut [u8; WORLD_X]; WORLD_Y]> {
+    let mut planes = blocks
+        .as_chunks_mut::<AREA>()
+        .0
+        .iter_mut()
+        .map(|p| p.as_chunks_mut::<WORLD_X>().0.iter_mut())
+        .collect::<Vec<_>>();
+    (0..WORLD_Z).map(move |_| std::array::from_fn(|y| planes[y].next().unwrap()))
+}
+
+fn relief(seed: u64, pool: &WorkerPool) -> (Vec<f32>, Vec<u8>) {
+    let divide = land::Divide::new(seed);
+    let mut bed = vec![0.0; AREA];
+    rows(
+        pool,
+        bed.as_chunks_mut::<WORLD_X>().0.iter_mut(),
+        |z, row| {
+            for (x, h) in row.iter_mut().enumerate() {
+                *h = divide.elevation(x, z);
+            }
+        },
+    );
+    let water = watershed::carve(seed, &mut bed, divide.swapped);
+    (bed, water)
 }
 
 impl World {
     pub fn generate(seed: u64) -> Self {
+        let threads = std::thread::available_parallelism()
+            .map_or(4, usize::from)
+            .min(if cfg!(test) { 8 } else { 32 });
         #[cfg(test)]
         {
-            use std::sync::{Mutex, OnceLock};
-            static GENERATION_LOCK: Mutex<()> = Mutex::new(());
-            static SEED_100: OnceLock<World> = OnceLock::new();
+            static LOCK: Mutex<()> = Mutex::new(());
+            static CACHE: std::sync::OnceLock<World> = std::sync::OnceLock::new();
+            let generate = || {
+                let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                Self::generate_uncached(seed, threads)
+            };
             if seed == super::DEFAULT_SEED {
-                if let Some(world) = SEED_100.get() {
-                    return world.clone();
-                }
-                let _guard = GENERATION_LOCK
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if let Some(world) = SEED_100.get() {
-                    return world.clone();
-                }
-                let world = Self::generate_uncached(seed);
-                let _ = SEED_100.set(world.clone());
-                return world;
+                return CACHE.get_or_init(generate).clone();
             }
-            let _guard = GENERATION_LOCK
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            Self::generate_uncached(seed)
+            generate()
         }
         #[cfg(not(test))]
-        {
-            Self::generate_uncached(seed)
-        }
+        Self::generate_uncached(seed, threads)
     }
 
-    fn generate_uncached(seed: u64) -> Self {
-        let noises = NoiseSet::new(seed);
-        let seed32 = (seed ^ (seed >> 32)) as u32;
-        let mut blocks = vec![AIR; WORLD_X * WORLD_Y * WORLD_Z];
-        let mut heights = vec![0i32; WORLD_X * WORLD_Z];
-        let mut columns = vec![
-            Column {
-                height: 0,
-                kind: KIND_GRASS,
-                temp: 0.0,
-                humid: 0.0,
-                river: 0.0,
-                water_level: 0,
-                surface: GRASS,
-            };
-            WORLD_X * WORLD_Z
-        ];
-        let threads = generation_threads();
+    pub(super) fn generate_uncached(seed: u64, threads: usize) -> Self {
         let pool = WorkerPool::new(threads);
-        let noises_ref = &noises;
-        let heights_addr = heights.as_mut_ptr() as usize;
-        let columns_addr = columns.as_mut_ptr() as usize;
-
-        let next_row = AtomicUsize::new(0);
-        pool.execute(|_| {
-            let heights = heights_addr as *mut i32;
-            let columns = columns_addr as *mut Column;
-            loop {
-                let z = next_row.fetch_add(1, Ordering::Relaxed);
-                if z >= WORLD_Z {
-                    break;
-                }
-                for x in 0..WORLD_X {
-                    let sample = noises_ref.terrain(x as f32 + 0.5, z as f32 + 0.5);
-                    let height = sample.height.floor() as i32;
-                    let at = z * WORLD_X + x;
-                    unsafe {
-                        heights.add(at).write(height);
-                        columns.add(at).write(Column {
-                            height,
-                            kind: KIND_GRASS,
-                            temp: sample.temperature_at(height as f32),
-                            humid: sample.humidity_at(height as f32),
-                            river: 0.0,
-                            water_level: 0,
-                            surface: GRASS,
-                        });
-                    }
-                }
+        let (bed, water) = relief(seed, &pool);
+        let noises = NoiseSet::new(seed);
+        let rain_shadow = noises.rain_shadow(&bed);
+        let province = Perlin::new(seed ^ 0xce55_1184);
+        let mut blocks = vec![0u8; AREA * WORLD_Y];
+        let mut sites = vec![Site::default(); AREA];
+        let mut rivers = vec![0.0; AREA];
+        let jobs = sites
+            .as_chunks_mut::<WORLD_X>()
+            .0
+            .iter_mut()
+            .zip(rivers.as_chunks_mut::<WORLD_X>().0)
+            .zip(cross_sections(&mut blocks));
+        let salt = (seed ^ (seed >> 32)) as u32;
+        rows(&pool, jobs, |z, ((sites, flows), layers)| {
+            for x in 0..WORLD_X {
+                let i = z * WORLD_X + x;
+                let ground = (bed[i] as i32).clamp(4, 101);
+                let level = if ground < SEA_LEVEL {
+                    water[i].max(SEA_LEVEL as u8)
+                } else {
+                    water[i]
+                };
+                let weather = noises.climate(x, z, ground, &rain_shadow);
+                let inland = water[i] > 0;
+                let biome = region(ground, weather, inland);
+                let dx = bed[z * WORLD_X + (x + 3).min(WORLD_X - 1)]
+                    - bed[z * WORLD_X + x.saturating_sub(3)];
+                let dz = bed[(z + 3).min(WORLD_Z - 1) * WORLD_X + x]
+                    - bed[z.saturating_sub(3) * WORLD_X + x];
+                let mut site = Site {
+                    y: ground as u8,
+                    water: level,
+                    region: biome,
+                    soil: 0,
+                    slope: (dx * dx + dz * dz).sqrt() as u8,
+                };
+                let face = province.noise2(x as f32 * 0.019, z as f32 * 0.019);
+                site.soil = byte(sediment::soil(site, face));
+                sites[x] = site;
+                flows[x] = if inland { 1.0 } else { 0.0 };
+                let random = hash2_i(x as i32, z as i32, salt);
+                sediment::fill(site, face, random, weather.temp, |y, id| {
+                    layers[y][x] = byte(id)
+                });
             }
         });
-        erode_heights(&mut heights, seed);
-        let rain_shadow = build_rain_shadow(&heights);
-        let rain_shadow_ref = &rain_shadow;
-        let network = build_river_network(&mut heights);
-        let rivers = network.strength;
-        let rivers_ref = &rivers;
-        let water_levels_ref = &network.water_levels;
-        let next_row = AtomicUsize::new(0);
-        pool.execute(|_| {
-            let heights = heights_addr as *const i32;
-            let columns = columns_addr as *mut Column;
-            let heights_ref = unsafe { std::slice::from_raw_parts(heights, WORLD_X * WORLD_Z) };
-            loop {
-                let z = next_row.fetch_add(1, Ordering::Relaxed);
-                if z >= WORLD_Z {
-                    break;
-                }
-                for x in 0..WORLD_X {
-                    let at = z * WORLD_X + x;
-                    let raw = unsafe { &*columns.add(at) };
-                    let carved_height = heights_ref[at];
-                    let shadow = rain_shadow_at(rain_shadow_ref, x, z);
-                    let sample = TerrainSample {
-                        height: raw.height as f32,
-                        temp: raw.temp,
-                        humid: raw.humid,
-                    }
-                    .with_terrain_context(carved_height as f32, shadow);
-                    let column = classify_column(
-                        noises_ref,
-                        x,
-                        z,
-                        carved_height,
-                        sample,
-                        rivers_ref[at],
-                        water_levels_ref[at] as i32,
-                        heights_ref,
-                    );
-                    unsafe {
-                        columns.add(at).write(column);
-                    }
-                }
-            }
-        });
-        let blocks_addr = blocks.as_mut_ptr() as usize;
-        let columns_addr = columns.as_ptr() as usize;
-        let next_row = AtomicUsize::new(0);
-        pool.execute(|_| {
-            let blocks = blocks_addr as *mut u8;
-            let columns = columns_addr as *const Column;
-            loop {
-                let z = next_row.fetch_add(1, Ordering::Relaxed);
-                if z >= WORLD_Z {
-                    break;
-                }
-                for x in 0..WORLD_X {
-                    let column = unsafe { &*columns.add(z * WORLD_X + x) };
-                    fill_column(blocks, noises_ref, seed32, x, z, column);
-                }
-            }
-        });
-        drop(pool);
-
-        let mut world = Self {
+        drop(bed);
+        drop(water);
+        karst::dig(&mut blocks, &sites, seed);
+        outcrops::build(&mut blocks, &mut sites, seed);
+        woodland::grow(&mut blocks, &sites, seed, &pool);
+        Self {
             seed,
-            blocks,
+            blocks: blocks.into(),
+            extended: Default::default(),
             revision: 0,
             noises,
             rivers,
             rain_shadow,
             edits: Vec::new(),
             edit_floor: 0,
-        };
-        world.place_features(&columns);
-        world.revision = 0;
-        world.edits.clear();
-        world.edit_floor = 0;
-        world
-    }
-
-    fn place_features(&mut self, cols: &[Column]) {
-        let noises = self.noises.clone();
-        let seed = self.seed;
-        let seed32 = (seed ^ (seed >> 32)) as u32;
-        self.place_trees(cols, &noises, seed32);
-        self.place_fallen_trunks(cols, seed32);
-        self.place_cacti(cols, seed32);
-        self.place_boulders(cols, seed32);
-        self.place_ground_cover(cols, &noises, seed32);
-    }
-
-    fn place_trees(&mut self, cols: &[Column], noises: &NoiseSet, seed32: u32) {
-        // Biome-specific trees on a jittered grid. Densities are per candidate
-        // (one per 64 columns), producing closed forests and open savannas.
-        const TREE_STEP: i32 = 8;
-        let tree_grid_z = (WORLD_Z as i32) / TREE_STEP;
-        let tree_grid_x = (WORLD_X as i32) / TREE_STEP;
-        for gz in 0..tree_grid_z {
-            for gx in 0..tree_grid_x {
-                let h = hash2_i(gx, gz, seed32 ^ 0x7ee5);
-                let x = 5 + gx * TREE_STEP + (h % 5) as i32;
-                let z = 5 + gz * TREE_STEP + ((h >> 8) % 5) as i32;
-                if x >= WORLD_X as i32 - 6 || z >= WORLD_Z as i32 - 6 {
-                    continue;
-                }
-                let col = cols[z as usize * WORLD_X + x as usize];
-                if col.height <= SEA_LEVEL + 1
-                    || col.height >= WORLD_Y as i32 - 12
-                    || (col.kind != KIND_GRASS && col.kind != KIND_SNOW)
-                    || col.river >= RIVER_CHANNEL
-                {
-                    continue;
-                }
-                let biome = column_biome(&col);
-                let base_density = tree_density(biome);
-                if base_density <= 0.0 {
-                    continue;
-                }
-                if col.kind == KIND_SNOW && (col.height > 80 || col.river > 0.35) {
-                    continue;
-                }
-                let forest_noise =
-                    noises
-                        .forest
-                        .fbm2(x as f32 * 0.011, z as f32 * 0.011, 3, 2.0, 0.5);
-                let patch = smoothstep(-0.30, 0.34, forest_noise);
-                let grove = (noises
-                    .forest
-                    .noise2(x as f32 * 0.037 + 17.3, z as f32 * 0.037 - 9.1)
-                    * 0.5
-                    + 0.5)
-                    .clamp(0.0, 1.0);
-                let density = base_density * (0.60 + 0.45 * patch) * (0.32 + 0.88 * grove);
-                let roll = hash_unit(hash_u32(h ^ 0x51f1_5eed));
-                if roll > density {
-                    continue;
-                }
-                let tree_seed = hash3_i(x, col.height, z, seed32 ^ 0x0a4b_1eaf);
-                let species_roll = hash_unit(hash_u32(tree_seed ^ 0x51ec_1e55));
-                let base_y = col.height;
-                match biome {
-                    BIOME_JUNGLE => {
-                        place_jungle(&mut self.blocks, x, base_y, z, tree_seed);
-                    }
-                    BIOME_SAVANNA => {
-                        if species_roll < 0.82 {
-                            place_acacia(&mut self.blocks, x, base_y, z, tree_seed);
-                        } else {
-                            place_oak(&mut self.blocks, x, base_y, z, 4 + (tree_seed & 3) as i32);
-                        }
-                    }
-                    BIOME_SWAMP => {
-                        if species_roll < 0.78 {
-                            place_dark_oak(&mut self.blocks, x, base_y, z, tree_seed);
-                        } else {
-                            place_oak(&mut self.blocks, x, base_y, z, 5 + (tree_seed & 1) as i32);
-                        }
-                    }
-                    BIOME_TAIGA | BIOME_SNOWLANDS => {
-                        place_pine(
-                            &mut self.blocks,
-                            x,
-                            base_y,
-                            z,
-                            7 + ((tree_seed >> 6) % 4) as i32,
-                        );
-                    }
-                    BIOME_HIGHLANDS => {
-                        if species_roll < 0.62 {
-                            place_pine(
-                                &mut self.blocks,
-                                x,
-                                base_y,
-                                z,
-                                6 + ((tree_seed >> 6) % 3) as i32,
-                            );
-                        } else {
-                            place_oak(&mut self.blocks, x, base_y, z, 4 + (tree_seed & 3) as i32);
-                        }
-                    }
-                    BIOME_FOREST if col.kind == KIND_SNOW || col.temp < -0.16 => {
-                        place_pine(
-                            &mut self.blocks,
-                            x,
-                            base_y,
-                            z,
-                            7 + ((tree_seed >> 6) % 4) as i32,
-                        );
-                    }
-                    BIOME_FOREST => {
-                        if col.humid > 0.20 && species_roll < 0.32 {
-                            place_dark_oak(&mut self.blocks, x, base_y, z, tree_seed);
-                        } else if species_roll < 0.58 {
-                            place_birch(
-                                &mut self.blocks,
-                                x,
-                                base_y,
-                                z,
-                                5 + ((tree_seed >> 4) % 3) as i32,
-                            );
-                        } else if col.temp > 0.20 && col.humid > 0.26 && species_roll > 0.90 {
-                            place_jungle(&mut self.blocks, x, base_y, z, tree_seed);
-                        } else {
-                            place_oak(
-                                &mut self.blocks,
-                                x,
-                                base_y,
-                                z,
-                                4 + ((tree_seed >> 4) % 4) as i32,
-                            );
-                        }
-                    }
-                    _ => {
-                        if species_roll < 0.46 {
-                            place_birch(
-                                &mut self.blocks,
-                                x,
-                                base_y,
-                                z,
-                                5 + ((tree_seed >> 4) % 2) as i32,
-                            );
-                        } else {
-                            place_oak(
-                                &mut self.blocks,
-                                x,
-                                base_y,
-                                z,
-                                4 + ((tree_seed >> 4) % 3) as i32,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn place_fallen_trunks(&mut self, cols: &[Column], seed32: u32) {
-        // Rare fallen trunks break up the tree grid and add forest floor detail.
-        const FALLEN_STEP: i32 = 23;
-        for gz in 0..(WORLD_Z as i32 / FALLEN_STEP) {
-            for gx in 0..(WORLD_X as i32 / FALLEN_STEP) {
-                let h = hash2_i(gx, gz, seed32 ^ 0xf411e4);
-                let x = 3 + gx * FALLEN_STEP + (h % 15) as i32;
-                let z = 3 + gz * FALLEN_STEP + ((h >> 8) % 15) as i32;
-                if x >= WORLD_X as i32 - 6 || z >= WORLD_Z as i32 - 6 {
-                    continue;
-                }
-                let col = cols[z as usize * WORLD_X + x as usize];
-                let biome = column_biome(&col);
-                if !matches!(
-                    biome,
-                    BIOME_FOREST | BIOME_JUNGLE | BIOME_TAIGA | BIOME_SWAMP
-                ) || col.height <= SEA_LEVEL + 1
-                    || col.river >= RIVER_CHANNEL
-                    || col.kind != KIND_GRASS
-                {
-                    continue;
-                }
-                if hash_unit(hash_u32(h ^ 0xfa11_e401)) > 0.17 {
-                    continue;
-                }
-                let (dx, dz) = match h & 3 {
-                    0 => (1, 0),
-                    1 => (-1, 0),
-                    2 => (0, 1),
-                    _ => (0, -1),
-                };
-                let log = match biome {
-                    BIOME_JUNGLE => JUNGLE_LOG,
-                    BIOME_SWAMP => DARK_OAK_LOG,
-                    BIOME_TAIGA => SPRUCE_LOG,
-                    _ => LOG,
-                };
-                let length = 2 + ((h >> 12) % 3) as i32;
-                let base_y = col.height;
-                let mut placed = 0;
-                for step in 0..length {
-                    let tx = x + dx * step;
-                    let tz = z + dz * step;
-                    if tx < 2 || tz < 2 || tx >= WORLD_X as i32 - 2 || tz >= WORLD_Z as i32 - 2 {
-                        break;
-                    }
-                    let ground = cols[tz as usize * WORLD_X + tx as usize].height;
-                    if (ground - base_y).abs() > 1 {
-                        break;
-                    }
-                    let y = ground + 1;
-                    if blocks_get(&self.blocks, tx, y, tz) != AIR
-                        || blocks_get(&self.blocks, tx, y + 1, tz) != AIR
-                    {
-                        break;
-                    }
-                    blocks_set(&mut self.blocks, tx, y, tz, log);
-                    placed += 1;
-                }
-                if placed >= 2 && h & 0x8000 != 0 {
-                    let moss = base_y + 2;
-                    if blocks_get(&self.blocks, x, moss, z) == AIR {
-                        blocks_set(&mut self.blocks, x, moss, z, MOSS_BLOCK);
-                    }
-                }
-            }
-        }
-    }
-
-    fn place_cacti(&mut self, cols: &[Column], seed32: u32) {
-        // Cacti in hot sandy badlands.
-        const CACTUS_STEP: i32 = 11;
-        let cactus_grid_z = (WORLD_Z as i32) / CACTUS_STEP;
-        let cactus_grid_x = (WORLD_X as i32) / CACTUS_STEP;
-        for gz in 0..cactus_grid_z {
-            for gx in 0..cactus_grid_x {
-                let h = hash2_i(gx, gz, seed32 ^ 0xca27);
-                let x = 4 + gx * CACTUS_STEP + (h % 7) as i32;
-                let z = 4 + gz * CACTUS_STEP + ((h >> 8) % 7) as i32;
-                if x >= WORLD_X as i32 - 2 || z >= WORLD_Z as i32 - 2 {
-                    continue;
-                }
-                let col = cols[z as usize * WORLD_X + x as usize];
-                if col.kind != KIND_SAND
-                    || col.height <= SEA_LEVEL + 2
-                    || col.river >= RIVER_CHANNEL
-                    || !is_dry(col.temp, col.humid, col.height as f32)
-                {
-                    continue;
-                }
-                if hash_unit(hash_u32(h ^ 0xc0c7_0505)) > 0.34 {
-                    continue;
-                }
-                let base_y = col.height;
-                let height = 3 + ((h >> 16) % 3) as i32;
-                let mut placed = false;
-                for y in 1..=height {
-                    if blocks_get(&self.blocks, x, base_y + y, z) == AIR {
-                        blocks_set(&mut self.blocks, x, base_y + y, z, CACTUS);
-                        placed = true;
-                    }
-                }
-                if placed && height >= 4 && h & 0x300 == 0 {
-                    let arm_y = base_y + 2;
-                    let dir = if h & 0x400 == 0 { 1 } else { -1 };
-                    if blocks_get(&self.blocks, x + dir, arm_y, z) == AIR
-                        && blocks_get(&self.blocks, x + dir, arm_y + 1, z) == AIR
-                    {
-                        blocks_set(&mut self.blocks, x + dir, arm_y, z, CACTUS);
-                        blocks_set(&mut self.blocks, x + dir, arm_y + 1, z, CACTUS);
-                    }
-                }
-            }
-        }
-    }
-
-    fn place_ground_cover(&mut self, cols: &[Column], noises: &NoiseSet, seed32: u32) {
-        plant_ground_cover(&mut self.blocks, cols, noises, seed32);
-    }
-
-    fn place_boulders(&mut self, cols: &[Column], seed32: u32) {
-        // Scattered mossy boulders for foreground detail.
-        const BOULDER_STEP: i32 = 12;
-        let boulder_grid_z = (WORLD_Z as i32) / BOULDER_STEP;
-        let boulder_grid_x = (WORLD_X as i32) / BOULDER_STEP;
-        for gz in 0..boulder_grid_z {
-            for gx in 0..boulder_grid_x {
-                let h = hash2_i(gx, gz, seed32 ^ 0xb01d);
-                let x = 5 + gx * BOULDER_STEP + (h % 8) as i32;
-                let z = 5 + gz * BOULDER_STEP + ((h >> 8) % 8) as i32;
-                if x >= WORLD_X as i32 - 4 || z >= WORLD_Z as i32 - 4 {
-                    continue;
-                }
-                let col = cols[z as usize * WORLD_X + x as usize];
-                if col.kind != KIND_GRASS
-                    || col.height <= SEA_LEVEL + 3
-                    || col.river >= RIVER_CHANNEL
-                {
-                    continue;
-                }
-                if hash_unit(hash_u32(h ^ 0xb0d1)) > 0.34 {
-                    continue;
-                }
-                let base_y = col.height + 1;
-                let offsets = [
-                    (0, 0, 0),
-                    (1, 0, 0),
-                    (-1, 0, 0),
-                    (0, 0, 1),
-                    (0, 0, -1),
-                    (1, 0, 1),
-                    (-1, 0, -1),
-                    (0, 1, 0),
-                    (1, 1, 0),
-                    (0, 1, 1),
-                ];
-                for (i, &(dx, dy, dz)) in offsets.iter().enumerate() {
-                    if i >= 6 + (h as usize % 3) {
-                        break;
-                    }
-                    if blocks_get(&self.blocks, x + dx, base_y + dy, z + dz) == AIR {
-                        let moss = hash_unit(hash3_i(x + dx, dy, z + dz, seed32 ^ 0x3055)) < 0.42;
-                        blocks_set(
-                            &mut self.blocks,
-                            x + dx,
-                            base_y + dy,
-                            z + dz,
-                            if moss { MOSSY_COBBLE } else { COBBLE },
-                        );
-                    }
-                }
-                let top = base_y + 1;
-                if h & 0x3000 == 0 && blocks_get(&self.blocks, x, top, z) == AIR {
-                    blocks_set(&mut self.blocks, x, top, z, MOSSY_COBBLE);
-                }
-            }
         }
     }
 }
 
 #[cfg(test)]
-#[path = "flora/cover_tests.rs"]
-mod cover_tests;
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn seeded_basins_keep_their_coast_and_grade_every_branch_to_the_sea() {
+        let pool = WorkerPool::new(4);
+        for seed in [100, 42, 2026, 777, 12345] {
+            let (bed, water) = relief(seed, &pool);
+            let mut land = 0;
+            let mut hills = 0;
+            let mut seen = vec![false; AREA];
+            let mut q = VecDeque::new();
+            let mut wet = 0;
+            for (i, &level) in water.iter().enumerate() {
+                let h = bed[i];
+                let x = i % WORLD_X;
+                let z = i / WORLD_X;
+                assert!(
+                    (3.0..100.0).contains(&h),
+                    "seed {seed}, {x},{z}: height {h}"
+                );
+                if x == 0 || x == WORLD_X - 1 || z == 0 || z == WORLD_Z - 1 {
+                    assert!(h < SEA_LEVEL as f32);
+                }
+                land += usize::from(level == 0 && h >= SEA_LEVEL as f32);
+                hills += usize::from(h > 64.0);
+                if level != 0 {
+                    wet += 1;
+                    assert!(h < level as f32);
+                    if level == SEA_LEVEL as u8 {
+                        seen[i] = true;
+                        q.push_back(i);
+                    }
+                }
+            }
+            assert!(
+                (AREA / 4..AREA * 3 / 4).contains(&land),
+                "seed {seed}: land {land}"
+            );
+            assert!(
+                hills > 5000 && wet > 18000,
+                "seed {seed}: hills {hills}, wet {wet}"
+            );
+            let mut reached = 0;
+            while let Some(i) = q.pop_front() {
+                reached += 1;
+                for j in [i - 1, i + 1, i - WORLD_X, i + WORLD_X] {
+                    if water[j] == 0 {
+                        continue;
+                    }
+                    assert!(water[i].abs_diff(water[j]) <= 1);
+                    if !seen[j] && water[j] >= water[i] {
+                        seen[j] = true;
+                        q.push_back(j);
+                    }
+                }
+            }
+            assert_eq!(reached, wet, "seed {seed}: closed river segments");
+        }
+    }
+}

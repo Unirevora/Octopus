@@ -5,6 +5,7 @@ mod art;
 mod audio;
 mod block;
 mod commands;
+mod geometry;
 mod ime;
 mod launcher;
 mod math;
@@ -71,6 +72,7 @@ struct Cli {
     texture_pack: Option<String>,
     texture_info: bool,
     benchmark: Option<u32>,
+    benchmark_turn: bool,
     export: Option<PathBuf>,
     render_ansi: Option<PathBuf>,
     view: String,
@@ -100,6 +102,7 @@ impl Default for Cli {
             texture_pack: None,
             texture_info: false,
             benchmark: None,
+            benchmark_turn: false,
             export: None,
             render_ansi: None,
             view: "play".to_string(),
@@ -228,7 +231,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                     cli.glyphs = None;
                 } else {
                     cli.glyphs = Some(GlyphMode::parse(&value).ok_or_else(|| {
-                        format!("--glyphs 只能是 auto / octant / quad / half，收到 {value:?}")
+                        format!(
+                            "--glyphs 只能是 auto / octant / braille / quad / half，收到 {value:?}"
+                        )
                     })?);
                 }
             }
@@ -239,6 +244,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--texture-info" => {
                 no_inline(name)?;
                 cli.texture_info = true;
+            }
+            "--benchmark-turn" => {
+                no_inline(name)?;
+                cli.benchmark_turn = true;
             }
             "--benchmark" => {
                 let count = if let Some(value) = inline_ref {
@@ -312,6 +321,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     let headless_count = usize::from(cli.benchmark.is_some())
         + usize::from(cli.export.is_some())
         + usize::from(cli.render_ansi.is_some());
+    if cli.benchmark_turn && cli.benchmark.is_none() {
+        return Err("--benchmark-turn 需要配合 --benchmark 使用".to_string());
+    }
     if headless_count > 1 {
         return Err("--benchmark、--export、--render-ansi 不能同时使用".to_string());
     }
@@ -327,6 +339,8 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "confirm",
             "title_help",
             "inventory",
+            "stairs",
+            "fixtures",
             "command",
             "settings",
         ];
@@ -795,7 +809,7 @@ fn print_usage() {
   --seed <SEED>          进入指定种子（整数、0x 十六进制或任意文字）
                          未指定 --save 时使用独立存档槽 world-<种子>.octo
   --fresh                忽略现有进度并生成新世界（未给 --seed 时随机种子）
-  --save <PATH>          指定存档文件路径
+  --save <PATH>          指定存档文件路径（基准和导出时只读）
   --no-save              不读取也不写入任何存档（临时体验）
   --time <HOUR>          启动世界时间 0–24（新世界默认 {DEFAULT_SNAPSHOT_HOUR}，暮色时分）
   --play                 跳过标题页，直接进入世界
@@ -817,10 +831,11 @@ fn print_usage() {
   --render-ansi <PATH>   渲染一帧完整终端画面（原始 ANSI，可用 tools/ansi_to_png.py 转 PNG）
   --export <PATH>        渲染一帧世界画面为 PPM 像素图
   --view <VIEW>          title | play | pause | help | confirm | title_help |
-                         inventory | command | settings（默认 play）
+                         inventory | stairs | fixtures | command | settings（默认 play）
   --cols <N> --rows <N>  快照/基准的终端格数（默认 {DEFAULT_COLS}x{DEFAULT_ROWS}）
   --anim <SEC>           快照的动画时间（默认 0）
   --benchmark [N]        无界面整帧基准（光追+八分格+HUD+ANSI，默认 30 帧）
+  --benchmark-turn       每帧旋转视角，同时推进场景动画
 
 其他:
   --no-terminal-setup    不自动配置或启动专用 Windows Terminal，直接在当前终端运行
@@ -834,7 +849,7 @@ fn print_usage() {
   Space 跳跃/上浮；双击 Space 切换飞行  ·  Shift 疾跑（飞行时下降）
   E 物品栏  ·  Tab / Shift+Tab 切换物品栏标签  ·  / 指令面板（支持中文输入法）
   鼠标左键采掘  ·  鼠标右键放置（可按住）
-  1–9 / 滚轮 选择方块  ·  Tab 切换材料栏
+  1–9 / 滚轮 切槽  ·  中键拾取  ·  Q 清空  ·  物品栏中按 1–9 指定槽
   N 时间快进 1 小时  ·  T 冻结/恢复昼夜  ·  F5 保存  ·  F2 开关音效  ·  F3 隐藏/显示界面
   Esc 暂停菜单（可用鼠标点击）  ·  标题 / 菜单 / 物品栏 / 指令面板均支持鼠标
   标题/暂停菜单的“设置”或 /settings 可调视距、渲染精度、音量、声音与本地材质包
@@ -877,14 +892,16 @@ fn prepare_live_startup(cli: &Cli) -> LiveStartup {
     };
 
     if !no_save && !cli.fresh && save_path.exists() {
-        match load_world(&save_path) {
-            Ok((world, meta)) => {
+        match world::load_world_versioned(&save_path) {
+            Ok((world, meta, version)) => {
+                let upgrading = version < world::SAVE_VERSION;
                 return LiveStartup {
                     world,
                     loaded_meta: Some(meta),
                     save_path,
-                    backup_pending: false,
-                    startup_note: None,
+                    backup_pending: upgrading,
+                    startup_note: upgrading
+                        .then(|| "旧世界已载入，首次保存前将备份原档".to_string()),
                     initial_toast: None,
                 };
             }
@@ -928,151 +945,9 @@ fn prepare_live_startup(cli: &Cli) -> LiveStartup {
     }
 }
 
-fn build_headless_app(cli: &Cli, force_play: bool) -> App {
-    let seed = cli.seed.unwrap_or(DEFAULT_SEED);
-    let world = World::generate(seed);
-    let hour = cli.time.unwrap_or(DEFAULT_SNAPSHOT_HOUR);
-    let glyphs = resolve_glyphs(cli, true);
-    let save_path = default_saves_dir().join("world.octo");
-    let mut app = App::new(AppOptions {
-        world,
-        loaded_meta: None,
-        save_path,
-        no_save: true,
-        backup_pending: false,
-        start_in_play: false,
-        time_override: Some(hour),
-        fps: 60,
-        threads: cli.threads,
-        glyphs,
-        settings: Settings::default(),
-        settings_path: None,
-        startup_note: None,
-        initial_toast: None,
-    });
-    app.set_snapshot_view(if force_play { "play" } else { &cli.view });
-    app.prime_snapshot(cli.anim);
-    app
-}
-
-fn run_export(cli: &Cli, path: &Path) -> io::Result<()> {
-    let mut app = build_headless_app(cli, false);
-    // Integrate a complete stationary sample pattern for still exports.
-    for _ in 0..8 {
-        app.render_export_pixels(cli.cols, cli.rows);
-    }
-    let pixels = app.render_export_pixels(cli.cols, cli.rows);
-    export_ppm(path, &pixels, cli.cols * 2, cli.rows * 4)?;
-    println!(
-        "已导出 {}x{} 像素画面: {}",
-        cli.cols * 2,
-        cli.rows * 4,
-        path.display()
-    );
-    Ok(())
-}
-
-fn run_render_ansi(cli: &Cli, path: &Path) -> io::Result<()> {
-    let mut app = build_headless_app(cli, false);
-    for _ in 0..8 {
-        app.render_world_pixels(cli.cols, cli.rows);
-    }
-    let ansi = {
-        let canvas = app.render_to_canvas(cli.cols, cli.rows);
-        canvas.to_ansi(true)
-    };
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-    fs::write(path, ansi.as_bytes())?;
-    println!(
-        "已导出终端帧 {}x{} 格（{} 字节）: {}",
-        cli.cols,
-        cli.rows,
-        ansi.len(),
-        path.display()
-    );
-    Ok(())
-}
-
-fn run_benchmark(cli: &Cli, frames: u32) -> io::Result<()> {
-    let mut app = build_headless_app(cli, true);
-    let cols = cli.cols;
-    let rows = cli.rows;
-    for _ in 0..2 {
-        let _ = app.render_to_canvas(cols, rows).to_ansi(true);
-    }
-    let mut samples = Vec::with_capacity(frames as usize);
-    let mut profile = app::FrameProfile::default();
-    let mut ansi_ms = 0.0;
-    let mut ansi_bytes = 0usize;
-    for _ in 0..frames {
-        let start = Instant::now();
-        let ansi = app.render_to_canvas(cols, rows).to_ansi(true);
-        ansi_ms += start.elapsed().as_secs_f64() * 1000.0;
-        ansi_bytes += ansi.len();
-        let frame = app.frame_profile;
-        profile.render.primary_ms += frame.render.primary_ms;
-        profile.render.resolve_ms += frame.render.resolve_ms;
-        profile.render.antialias_ms += frame.render.antialias_ms;
-        profile.world_pixels_ms += frame.world_pixels_ms;
-        profile.glyphs_ms += frame.glyphs_ms;
-        profile.ui_ms += frame.ui_ms;
-        profile.canvas_ms += frame.canvas_ms;
-        std::hint::black_box(ansi.len());
-        samples.push(start.elapsed().as_secs_f64() * 1000.0);
-    }
-    let mut sorted = samples.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let average = samples.iter().sum::<f64>() / samples.len() as f64;
-    let median = sorted[sorted.len() / 2];
-    let min = sorted.first().copied().unwrap_or(0.0);
-    let max = sorted.last().copied().unwrap_or(0.0);
-    let p95_index = ((sorted.len() as f64 * 0.95).ceil() as usize)
-        .saturating_sub(1)
-        .min(sorted.len().saturating_sub(1));
-    let p95 = sorted.get(p95_index).copied().unwrap_or(max);
-    let threads = cli
-        .threads
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| "自动".to_string());
-    let glyphs = resolve_glyphs(cli, true);
-    let (px_w, px_h) = (glyphs.pixel_width(cols), glyphs.pixel_height(rows));
-    println!("OCTOPUS 渲染基准 · 种子 {}", app.seed());
-    println!(
-        "分辨率 {}x{} 格（{}x{} 像素 · {}）· {} 帧 · 线程 {}",
-        cols,
-        rows,
-        px_w,
-        px_h,
-        glyphs.label(),
-        frames,
-        threads
-    );
-    println!(
-        "平均 {:.2} ms  |  中位 {:.2} ms  |  P95 {:.2} ms  |  最小 {:.2} ms  |  最大 {:.2} ms",
-        average, median, p95, min, max
-    );
-    println!(
-        "整帧吞吐 {:.1} FPS（含渲染、八分格、HUD 与 ANSI 编码；不含终端输出延迟）",
-        1000.0 / average
-    );
-    let n = frames as f64;
-    println!(
-        "阶段均值 主光线 {:.2} ms · 边缘/历史/编码 {:.2} ms · 抗锯齿 {:.2} ms · 场景像素 {:.2} ms · 八分格 {:.2} ms · HUD {:.2} ms · ANSI {:.2} ms（{} KB）",
-        profile.render.primary_ms / n,
-        profile.render.resolve_ms / n,
-        profile.render.antialias_ms / n,
-        profile.world_pixels_ms / n,
-        profile.glyphs_ms / n,
-        profile.ui_ms / n,
-        (ansi_ms - profile.canvas_ms) / n,
-        ansi_bytes / frames as usize / 1024
-    );
-    Ok(())
-}
+#[path = "main/headless.rs"]
+mod headless;
+use headless::{run_benchmark, run_export, run_render_ansi};
 
 struct TerminalGuard {
     active: bool,
@@ -1080,319 +955,9 @@ struct TerminalGuard {
     original_cp: Option<u32>,
 }
 
-struct OutputState {
-    pending: Option<FrameSnapshot>,
-    recycle: Vec<Canvas>,
-    closing: bool,
-    counters: OutputCounters,
-}
-
-struct FrameSnapshot {
-    canvas: Canvas,
-    clear: bool,
-}
-
-#[derive(Clone, Default)]
-struct OutputCounters {
-    submitted_frames: u64,
-    overwritten_frames: u64,
-    encoded_frames: u64,
-    full_frames: u64,
-    diff_frames: u64,
-    unchanged_frames: u64,
-    sgr_bytes: u64,
-    cursor_bytes: u64,
-    glyph_bytes: u64,
-    changed_cells: u64,
-    visible_cells: u64,
-    diff_estimates: u64,
-    full_estimate_bytes: u64,
-    diff_estimate_bytes: u64,
-    written_frames: u64,
-    written_bytes: u64,
-    encode_ns: u64,
-    max_encode_ns: u64,
-    write_ns: u64,
-    max_write_ns: u64,
-}
-
-struct TerminalOutput {
-    shared: Arc<(Mutex<OutputState>, Condvar)>,
-    worker: Option<JoinHandle<io::Result<()>>>,
-}
-
-impl TerminalOutput {
-    fn new() -> io::Result<Self> {
-        let shared = Arc::new((
-            Mutex::new(OutputState {
-                pending: None,
-                recycle: Vec::new(),
-                closing: false,
-                counters: OutputCounters::default(),
-            }),
-            Condvar::new(),
-        ));
-        let worker_shared = Arc::clone(&shared);
-        let worker = thread::Builder::new()
-            .name("octopus-terminal".to_string())
-            .spawn(move || {
-                #[cfg(target_os = "windows")]
-                boost_terminal_writer_priority();
-                terminal_writer_main(worker_shared)
-            })?;
-        Ok(Self {
-            shared,
-            worker: Some(worker),
-        })
-    }
-
-    fn submit_canvas(&self, canvas: &Canvas, clear_before: bool) {
-        let (lock, ready) = &*self.shared;
-        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let had_pending = state.pending.is_some();
-        let mut snapshot = if let Some(mut pending) = state.pending.take() {
-            pending.clear |= clear_before;
-            pending
-        } else {
-            let recycled = state.recycle.pop().unwrap_or_else(|| Canvas::new(0, 0));
-            FrameSnapshot {
-                canvas: recycled,
-                clear: clear_before,
-            }
-        };
-        snapshot.clear |= clear_before;
-        snapshot.canvas.width = canvas.width;
-        snapshot.canvas.height = canvas.height;
-        snapshot.canvas.cells.clear();
-        snapshot.canvas.cells.extend_from_slice(&canvas.cells);
-        state.counters.submitted_frames += 1;
-        if had_pending {
-            state.counters.overwritten_frames += 1;
-        }
-        state.pending = Some(snapshot);
-        ready.notify_one();
-    }
-
-    fn finish(mut self) -> io::Result<OutputCounters> {
-        {
-            let (lock, ready) = &*self.shared;
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.closing = true;
-            ready.notify_one();
-        }
-        self.join()?;
-        let (lock, _) = &*self.shared;
-        Ok(lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .counters
-            .clone())
-    }
-
-    fn join(&mut self) -> io::Result<()> {
-        let Some(worker) = self.worker.take() else {
-            return Ok(());
-        };
-        match worker.join() {
-            Ok(result) => result,
-            Err(_) => Err(io::Error::other("terminal writer thread panicked")),
-        }
-    }
-}
-
-impl Drop for TerminalOutput {
-    fn drop(&mut self) {
-        if self.worker.is_none() {
-            return;
-        }
-        {
-            let (lock, ready) = &*self.shared;
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.closing = true;
-            ready.notify_one();
-        }
-        let _ = self.join();
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn boost_terminal_writer_priority() {
-    use std::ffi::c_void;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentThread() -> *mut c_void;
-        fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
-    }
-    const THREAD_PRIORITY_HIGHEST: i32 = 2;
-    unsafe {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    }
-}
-
-fn terminal_writer_main(shared: Arc<(Mutex<OutputState>, Condvar)>) -> io::Result<()> {
-    let (lock, ready) = &*shared;
-    let mut encoder = FrameEncoder::new();
-    let mut encoded = Vec::new();
-    let mut terminal = TerminalWriter::new()?;
-    loop {
-        let mut snapshot = {
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if let Some(snapshot) = state.pending.take() {
-                    break snapshot;
-                }
-                if state.closing {
-                    return Ok(());
-                }
-                state = ready.wait(state).unwrap_or_else(|e| e.into_inner());
-            }
-        };
-        let encode_started = Instant::now();
-        let report = encoder.encode(&snapshot.canvas, snapshot.clear, &mut encoded);
-        let encode_elapsed = encode_started.elapsed();
-        let write_started = Instant::now();
-        let write_result = if report.bytes > 0 {
-            terminal.write(&encoded)
-        } else {
-            Ok(())
-        };
-        let write_elapsed = write_started.elapsed();
-        {
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.counters.encoded_frames += 1;
-            match report.kind {
-                FrameKind::Full => state.counters.full_frames += 1,
-                FrameKind::Diff => state.counters.diff_frames += 1,
-                FrameKind::Unchanged => state.counters.unchanged_frames += 1,
-            }
-            let encode_ns = encode_elapsed.as_nanos() as u64;
-            state.counters.encode_ns += encode_ns;
-            state.counters.max_encode_ns = state.counters.max_encode_ns.max(encode_ns);
-            state.counters.changed_cells += report.changed_cells as u64;
-            state.counters.visible_cells += report.visible_cells as u64;
-            state.counters.sgr_bytes += report.sgr_bytes as u64;
-            state.counters.cursor_bytes += report.cursor_bytes as u64;
-            state.counters.glyph_bytes += report.glyph_bytes as u64;
-            if report.full_cost != usize::MAX {
-                state.counters.full_estimate_bytes += report.full_cost as u64;
-            }
-            if report.diff_cost != usize::MAX {
-                state.counters.diff_estimates += 1;
-                state.counters.diff_estimate_bytes += report.diff_cost as u64;
-            }
-            if write_result.is_ok() && report.bytes > 0 {
-                state.counters.written_frames += 1;
-                state.counters.written_bytes += report.bytes as u64;
-                let write_ns = write_elapsed.as_nanos() as u64;
-                state.counters.write_ns += write_ns;
-                state.counters.max_write_ns = state.counters.max_write_ns.max(write_ns);
-            }
-            if state.recycle.len() < 4 {
-                snapshot.canvas.cells.clear();
-                state.recycle.push(snapshot.canvas);
-            }
-        }
-        write_result?;
-    }
-}
-
-#[cfg(target_os = "windows")]
-struct TerminalWriter {
-    handle: *mut std::ffi::c_void,
-    direct: bool,
-}
-
-#[cfg(target_os = "windows")]
-impl TerminalWriter {
-    fn new() -> io::Result<Self> {
-        use std::ffi::c_void;
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetStdHandle(std_handle: u32) -> *mut c_void;
-            fn GetConsoleMode(handle: *mut c_void, mode: *mut u32) -> i32;
-            fn SetConsoleMode(handle: *mut c_void, mode: u32) -> i32;
-            fn GetConsoleOutputCP() -> u32;
-        }
-        const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
-        const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
-        let handle = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
-        if handle.is_null() || handle as isize == -1 {
-            return Err(io::Error::other("无法取得标准输出句柄"));
-        }
-        let mut mode = 0u32;
-        let is_console = unsafe { GetConsoleMode(handle, &mut mode) } != 0;
-        if is_console
-            && mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0
-            && unsafe { SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let direct = is_console && unsafe { GetConsoleOutputCP() } == 65001;
-        Ok(Self { handle, direct })
-    }
-
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        use std::ffi::c_void;
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn WriteFile(
-                handle: *mut c_void,
-                buffer: *const u8,
-                bytes_to_write: u32,
-                bytes_written: *mut u32,
-                overlapped: *mut c_void,
-            ) -> i32;
-        }
-        if !self.direct {
-            let stdout = io::stdout();
-            let mut stdout = stdout.lock();
-            stdout.write_all(bytes)?;
-            return stdout.flush();
-        }
-        let mut offset = 0usize;
-        while offset < bytes.len() {
-            let chunk = (bytes.len() - offset).min(u32::MAX as usize) as u32;
-            let mut written = 0u32;
-            let ok = unsafe {
-                WriteFile(
-                    self.handle,
-                    bytes.as_ptr().add(offset),
-                    chunk,
-                    &mut written,
-                    std::ptr::null_mut(),
-                )
-            };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if written == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "终端写入返回 0 字节",
-                ));
-            }
-            offset += written as usize;
-        }
-        Ok(())
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-struct TerminalWriter;
-
-#[cfg(not(target_os = "windows"))]
-impl TerminalWriter {
-    fn new() -> io::Result<Self> {
-        Ok(Self)
-    }
-
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let stdout = io::stdout();
-        let mut stdout = stdout.lock();
-        stdout.write_all(bytes)?;
-        stdout.flush()
-    }
-}
+#[path = "main/output.rs"]
+mod output;
+use output::TerminalOutput;
 
 enum WaitTimer {
     #[cfg(target_os = "windows")]
@@ -1631,6 +1196,18 @@ impl Drop for TerminalGuard {
     }
 }
 
+// Unattended live probes run in their own console. They must never lock the
+// foreground pointer or change the user's IME in another terminal.
+fn live_test_duration() -> Option<Duration> {
+    static DURATION: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    *DURATION.get_or_init(|| {
+        env::var("OCTOPUS_LIVE_TEST_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_millis)
+    })
+}
+
 fn run_live(
     cli: &Cli,
     pack_info: Option<texture_pack::PackInfo>,
@@ -1686,7 +1263,6 @@ fn run_live(
         backup_pending: startup.backup_pending,
         start_in_play: cli.play,
         time_override: cli.time,
-        fps: cli.fps,
         threads: cli.threads,
         glyphs,
         settings,
@@ -1700,10 +1276,7 @@ fn run_live(
     let (mut cols, mut rows) = terminal::size()?;
     let frame_duration = Duration::from_secs_f64(1.0 / cli.fps.max(1) as f64);
     let live_started = Instant::now();
-    let test_quit_after = env::var("OCTOPUS_LIVE_TEST_MS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(Duration::from_millis);
+    let test_quit_after = live_test_duration();
     let test_turn = env::var("OCTOPUS_LIVE_TEST_TURN").is_ok_and(|value| value == "1");
     if test_turn {
         let _ = app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
@@ -1733,7 +1306,8 @@ fn run_live(
             // 避免提前渲染，更不能直接调用会阻塞的 event::read()。
         }
         if has_event || event::poll(Duration::ZERO)? {
-            loop {
+            // Bound input work so a continuous stream cannot starve simulation.
+            for _ in 0..256 {
                 match event::read()? {
                     Event::Key(key) => match app.handle_key(key) {
                         AppSignal::Quit => {
@@ -1868,6 +1442,12 @@ fn advance_frame_deadline(
 ) -> Instant {
     if previous_step.is_some_and(|previous| frame_step < previous) {
         return rendered_at;
+    }
+    // An input event may request a frame before the timer expires. Keep the
+    // current deadline: advancing it on every mouse event can stall the game
+    // for seconds as soon as the user stops moving the pointer.
+    if previous_deadline > rendered_at {
+        return previous_deadline;
     }
     let scheduled = previous_deadline + frame_step;
     if scheduled < rendered_at {

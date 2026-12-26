@@ -2,6 +2,11 @@
 //! and laid tile. Each pigment has at most six shade steps.
 use super::{tint, *};
 
+#[path = "collection.rs"]
+mod collection;
+#[path = "workshop.rs"]
+mod workshop;
+
 #[derive(Clone, Copy)]
 struct Tile {
     x: usize,
@@ -192,10 +197,29 @@ pub(super) fn sample_detail(
         Cabinet => cabinet(cell, base),
         Bale => bale(cell, id, base),
         Glaze => glaze(cell, id, base),
+        Ore => workshop::ore(cell, id, base),
+        Striations => workshop::striations(cell, id, base),
+        Coral => workshop::coral(cell, id, base),
+        Target => workshop::target(cell, base),
+        Barrel => workshop::barrel(cell, id, base),
+        Beehive => workshop::beehive(cell, base),
+        Speaker => workshop::speaker(cell, id, base),
+        Lodestone => workshop::lodestone(cell, base),
+        Lamp => workshop::lamp(cell, id, base),
+        Pumpkin => workshop::pumpkin(cell, id, base),
+        Bark | Planed | Roots | Heart => collection::wood(cell, id, base),
+        Anchor | Braced | Carving | Geode | Sculk | Suspicious => {
+            collection::mineral(cell, id, base)
+        }
+        SoilCap | Fungus | Nest => collection::organic(cell, id, base),
+        Bench | Books | Shulker => collection::joinery(cell, id, base),
+        Crafter | DarkLamp | Explosive | Kiln | Mechanism | Piston | Technical => {
+            collection::device(cell, id, base)
+        }
     }
 }
 
-fn engraved(cell: Tile, id: u8, base: u32) -> Texel {
+fn engraved(cell: Tile, id: BlockId, base: u32) -> Texel {
     let Tile { x, y, .. } = cell;
     let dx = x.abs_diff(7).min(x.abs_diff(8));
     let dy = y.abs_diff(7).min(y.abs_diff(8));
@@ -245,7 +269,7 @@ fn sapwood(cell: Tile, base: u32) -> Texel {
     }
 }
 
-fn aggregate(cell: Tile, id: u8, base: u32) -> Texel {
+fn aggregate(cell: Tile, id: BlockId, base: u32) -> Texel {
     let Tile { x, y, .. } = cell;
     let nx = (x + ((y / 5) & 1) * 3) % 6;
     let ny = y % 5;
@@ -288,7 +312,7 @@ fn cabinet(cell: Tile, base: u32) -> Texel {
     cell.paint(base, rail + cell.patch(2) * 2.5)
 }
 
-fn bale(cell: Tile, id: u8, base: u32) -> Texel {
+fn bale(cell: Tile, id: BlockId, base: u32) -> Texel {
     let Tile { x, y, .. } = cell;
     let thread = if id == HAY_BLOCK { 0x91543b } else { 0x7c7f58 };
     if !cell.end() && matches!(y, 4 | 5 | 10 | 11) {
@@ -306,7 +330,7 @@ fn bale(cell: Tile, id: u8, base: u32) -> Texel {
     }
 }
 
-fn glaze(cell: Tile, id: u8, base: u32) -> Texel {
+fn glaze(cell: Tile, id: BlockId, base: u32) -> Texel {
     // Two pigments per dye complement the glaze bed. Motifs do not depend on
     // world coordinates so adjacent tiles meet cleanly at their borders.
     const INLAYS: [(u32, u32); 16] = [

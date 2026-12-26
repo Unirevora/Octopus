@@ -1,19 +1,19 @@
 use crate::block::{
-    def, inventory_tab_items, is_environment_plant, INVENTORY_TAB_COUNT, INVENTORY_TAB_NAMES,
+    def, inventory_tab_items, is_environment_plant, BlockId, INVENTORY_TAB_COUNT,
+    INVENTORY_TAB_NAMES,
 };
+pub use crate::screens::HitRect as Rect;
 use crate::screens::{
-    best_octant, cube_pixels, draw_focus_row, draw_panel_shell, draw_rule, plant_pixels, C_AQUA,
-    C_CORAL, C_CREAM, C_DIM, C_FOCUS, C_GOLD, C_INK, C_MINT, C_MUTED, C_PANEL, C_PANEL_HI,
-    C_PANEL_ROW, C_RULE, C_SLOT_BOTTOM, C_SLOT_TOP,
+    draw_block_art, draw_focus_row, draw_panel_shell, draw_rule, draw_shortcut, C_AQUA, C_CORAL,
+    C_CREAM, C_DIM, C_FOCUS, C_GOLD, C_INK, C_MINT, C_MUTED, C_PANEL, C_PANEL_HI, C_PANEL_ROW,
+    C_RULE, C_SLOT_BOTTOM, C_SLOT_TOP,
 };
 use crate::ui::{char_width, draw_spans, Canvas, Rgb, Style};
-use std::cell::RefCell;
-use std::collections::HashMap;
 
 const INVENTORY_PANEL_MIN_W: usize = 76;
 const INVENTORY_PANEL_MAX_W: usize = 128;
 const INVENTORY_TAB_H: i32 = 2;
-const INVENTORY_TAB_MIN_W: i32 = 12;
+const INVENTORY_TAB_MIN_W: i32 = 10;
 const INVENTORY_TAB_MAX_W: i32 = 18;
 const GRID_COLS: usize = 9;
 const GRID_ROWS_WIDE: usize = 5;
@@ -35,20 +35,6 @@ pub const SETTINGS_ROWS: usize = 5;
 const SETTINGS_PANEL_H: i32 = 18;
 
 const C_INPUT_BG: Rgb = [13, 29, 45];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-}
-
-impl Rect {
-    pub fn contains(&self, x: i32, y: i32) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
-    }
-}
 
 pub struct CommandSuggestion<'a> {
     pub usage: &'a str,
@@ -122,106 +108,6 @@ fn draw_text_fitted(
         canvas.set_cell(x + width - 1, y, '…', style);
     }
     width
-}
-
-#[derive(Clone, Copy)]
-struct CachedGlyph {
-    ch: char,
-    fg: Rgb,
-    bg: Rgb,
-}
-
-thread_local! {
-    static BLOCK_ART_CACHE: RefCell<HashMap<u64, Vec<CachedGlyph>>> =
-        RefCell::new(HashMap::new());
-}
-
-fn block_art_key(block: u8, bg: Rgb, cols: usize, rows: usize, octant: bool) -> u64 {
-    (block as u64)
-        | ((bg[0] as u64) << 8)
-        | ((bg[1] as u64) << 16)
-        | ((bg[2] as u64) << 24)
-        | ((cols as u64) << 32)
-        | ((rows as u64) << 40)
-        | ((octant as u64) << 48)
-}
-
-fn build_block_art(block: u8, bg: Rgb, cols: usize, rows: usize, octant: bool) -> Vec<CachedGlyph> {
-    let width_px = cols * 2;
-    let height_px = rows * 4;
-    let pixels = if is_environment_plant(block) {
-        plant_pixels(block, bg, width_px, height_px)
-    } else {
-        cube_pixels(block, bg, width_px, height_px)
-    };
-    let mut glyphs = Vec::with_capacity(cols * rows);
-    for row in 0..rows {
-        for col in 0..cols {
-            if octant {
-                let cell =
-                    std::array::from_fn(|i| pixels[(row * 4 + i / 2) * width_px + col * 2 + i % 2]);
-                let (ch, fg, bg) = best_octant(cell);
-                glyphs.push(CachedGlyph { ch, fg, bg });
-            } else {
-                let mut top = [0u32; 3];
-                let mut bottom = [0u32; 3];
-                for sub_row in 0..4 {
-                    let target = if sub_row < 2 { &mut top } else { &mut bottom };
-                    for sub_col in 0..2 {
-                        let pixel = pixels[(row * 4 + sub_row) * width_px + col * 2 + sub_col];
-                        target[0] += pixel[0] as u32;
-                        target[1] += pixel[1] as u32;
-                        target[2] += pixel[2] as u32;
-                    }
-                }
-                let average = |sum: [u32; 3]| -> Rgb {
-                    [
-                        ((sum[0] + 2) / 4) as u8,
-                        ((sum[1] + 2) / 4) as u8,
-                        ((sum[2] + 2) / 4) as u8,
-                    ]
-                };
-                glyphs.push(CachedGlyph {
-                    ch: '▀',
-                    fg: average(top),
-                    bg: average(bottom),
-                });
-            }
-        }
-    }
-    glyphs
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_block_art(
-    canvas: &mut Canvas,
-    x: i32,
-    y: i32,
-    block: u8,
-    bg: Rgb,
-    cols: usize,
-    rows: usize,
-    octant: bool,
-) {
-    let key = block_art_key(block, bg, cols, rows, octant);
-    let glyphs = BLOCK_ART_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache
-            .entry(key)
-            .or_insert_with(|| build_block_art(block, bg, cols, rows, octant))
-            .clone()
-    });
-    for row in 0..rows {
-        for col in 0..cols {
-            let glyph = glyphs[row * cols + col];
-            canvas.set_cell(
-                x + col as i32,
-                y + row as i32,
-                glyph.ch,
-                Style::fg(glyph.fg).with_bg(glyph.bg),
-            );
-        }
-    }
 }
 
 fn sanitize_input_char(ch: char) -> char {
@@ -329,20 +215,40 @@ pub fn inventory_tab_rects(cols: usize, rows: usize) -> [Rect; INVENTORY_TAB_COU
     })
 }
 
-pub fn inventory_slot_rects(cols: usize, rows: usize) -> Vec<Rect> {
-    let metrics = inventory_metrics(cols, rows);
-    let mut rects = Vec::with_capacity(metrics.visible_rows * GRID_COLS);
-    for row in 0..metrics.visible_rows {
-        for col in 0..GRID_COLS {
-            rects.push(Rect {
-                x: metrics.grid_x0 + col as i32 * metrics.step,
-                y: metrics.grid_y0 + row as i32 * metrics.slot_h,
-                w: metrics.slot_w,
-                h: metrics.slot_h,
-            });
-        }
+impl InventoryMetrics {
+    fn slots(self) -> impl ExactSizeIterator<Item = Rect> {
+        (0..self.visible_rows * GRID_COLS).map(move |cell| Rect {
+            x: self.grid_x0 + (cell % GRID_COLS) as i32 * self.step,
+            y: self.grid_y0 + (cell / GRID_COLS) as i32 * self.slot_h,
+            w: self.slot_w,
+            h: self.slot_h,
+        })
     }
-    rects
+
+    fn hotbar(self) -> [Rect; GRID_COLS] {
+        let large = self.detail_h == DETAIL_H_LARGE;
+        std::array::from_fn(|index| Rect {
+            x: self.grid_x0 + index as i32 * self.step,
+            y: self.detail_y + i32::from(large),
+            w: self.slot_w,
+            h: if large { 4 } else { 3 },
+        })
+    }
+}
+
+#[cfg(test)]
+pub fn inventory_slot_rects(cols: usize, rows: usize) -> Vec<Rect> {
+    inventory_metrics(cols, rows).slots().collect()
+}
+
+pub fn inventory_hotbar_rects(cols: usize, rows: usize) -> [Rect; GRID_COLS] {
+    inventory_metrics(cols, rows).hotbar()
+}
+
+pub fn inventory_hotbar_at(cols: usize, rows: usize, x: i32, y: i32) -> Option<usize> {
+    inventory_hotbar_rects(cols, rows)
+        .iter()
+        .position(|rect| rect.contains(x, y))
 }
 
 pub fn inventory_tab_at(cols: usize, rows: usize, x: i32, y: i32) -> Option<usize> {
@@ -352,8 +258,8 @@ pub fn inventory_tab_at(cols: usize, rows: usize, x: i32, y: i32) -> Option<usiz
 }
 
 pub fn inventory_slot_at(cols: usize, rows: usize, x: i32, y: i32) -> Option<usize> {
-    inventory_slot_rects(cols, rows)
-        .iter()
+    inventory_metrics(cols, rows)
+        .slots()
         .position(|rect| rect.contains(x, y))
 }
 
@@ -424,17 +330,20 @@ fn draw_inventory_tab(
 }
 
 #[derive(Clone, Copy)]
-pub struct InventoryView {
-    pub hover: Option<usize>,
+pub struct InventoryView<'a> {
+    pub search: Option<(&'a str, &'a [BlockId])>,
     pub hover_tab: Option<usize>,
-    pub selected_block: u8,
+    pub hover_slot: Option<usize>,
+    pub carried: Option<BlockId>,
+    pub hotbar: [Option<BlockId>; 9],
+    pub slot: usize,
     pub tab: usize,
     pub cursor: usize,
     pub scroll_row: usize,
     pub octant: bool,
 }
 
-fn slot_icon_dims(block: u8, slot_w: i32, slot_h: i32) -> (usize, usize) {
+fn slot_icon_dims(block: BlockId, slot_w: i32, slot_h: i32) -> (i32, i32) {
     let plant = is_environment_plant(block);
     if slot_w >= 10 && slot_h >= 5 {
         if plant {
@@ -444,21 +353,6 @@ fn slot_icon_dims(block: u8, slot_w: i32, slot_h: i32) -> (usize, usize) {
         }
     } else if plant && slot_h >= 5 {
         (6, 4)
-    } else if plant {
-        (6, 3)
-    } else {
-        (5, 3)
-    }
-}
-
-fn preview_icon_dims(block: u8, large: bool) -> (usize, usize) {
-    let plant = is_environment_plant(block);
-    if large {
-        if plant {
-            (12, 6)
-        } else {
-            (10, 6)
-        }
     } else if plant {
         (6, 3)
     } else {
@@ -476,16 +370,22 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
     let metrics = inventory_metrics(cols, rows);
     let panel = metrics.panel;
     let tabs = inventory_tab_rects(cols, rows);
-    let slots = inventory_slot_rects(cols, rows);
     let px = panel.x;
     let body_y = metrics.body_y;
     let tab = view.tab.min(INVENTORY_TAB_COUNT - 1);
-    let items = inventory_tab_items(tab);
+    let items = view
+        .search
+        .map_or_else(|| inventory_tab_items(tab), |(_, items)| items);
     let max_scroll = inventory_scroll_limit(rows, items.len());
     let scroll_row = view.scroll_row.min(max_scroll);
     draw_panel_shell(canvas, px, body_y, panel.w, metrics.body_h);
 
-    canvas.put_text(px + 5, body_y + 1, "物品栏", Style::fg_bold(C_CREAM));
+    let heading = if view.search.is_some() {
+        "搜索"
+    } else {
+        "物品栏"
+    };
+    canvas.put_text(px + 5, body_y + 1, heading, Style::fg_bold(C_CREAM));
     let total_rows = items.len().div_ceil(GRID_COLS);
     let indicator = if max_scroll > 0 {
         format!(
@@ -511,28 +411,77 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
             canvas,
             *tab_rect,
             INVENTORY_TAB_NAMES[index],
-            index == tab,
+            view.search.is_none() && index == tab,
             view.hover_tab == Some(index),
             body_y,
         );
     }
 
-    let focus = view.hover.unwrap_or(view.cursor);
-    for (cell, rect) in slots.iter().enumerate() {
-        let col = cell % GRID_COLS;
-        let row = cell / GRID_COLS;
-        let item_index = (scroll_row + row) * GRID_COLS + col;
-        let x = rect.x;
-        let y = rect.y;
-        let slot_w = rect.w;
-        let slot_h = rect.h;
-        let Some(&block) = items.get(item_index) else {
-            canvas.fill_rect(x, y, slot_w, slot_h, C_SLOT_BOTTOM);
-            canvas.fill_rect(x, y, slot_w, 1, C_SLOT_TOP);
+    let hover_slot = view.hover_slot.filter(|&slot| slot < GRID_COLS);
+    let preview = match hover_slot {
+        Some(slot) => view.hotbar[slot],
+        None => items.get(view.cursor).or_else(|| items.first()).copied(),
+    };
+    let tx = px + 15;
+    let header_w = panel.w - indicator_w - 22;
+    if let Some((query, _)) = view.search {
+        let field_x = tx - 4;
+        let field_w = header_w + 4;
+        canvas.fill_rect(field_x, body_y + 1, field_w, 1, C_INPUT_BG);
+        let mut tail = query;
+        while Canvas::text_width(tail) as i32 > field_w - 3 {
+            tail = &tail[tail.chars().next().unwrap().len_utf8()..];
+        }
+        if tail.is_empty() {
+            canvas.put_text(
+                field_x + 3,
+                body_y + 1,
+                "输入中文或英文名称",
+                Style::fg(C_DIM),
+            );
+        } else {
+            canvas.put_text(field_x + 1, body_y + 1, tail, Style::fg_bold(C_CREAM));
+        }
+        canvas.set_cell(
+            field_x + 1 + Canvas::text_width(tail) as i32,
+            body_y + 1,
+            '▏',
+            Style::fg(C_AQUA),
+        );
+    } else if let Some(id) = preview {
+        let info = def(id);
+        let name_w = draw_text_fitted(
+            canvas,
+            tx,
+            body_y + 1,
+            header_w,
+            info.name_zh,
+            Style::fg_bold(C_GOLD),
+            true,
+        );
+        if header_w - name_w > 8 {
+            draw_text_fitted(
+                canvas,
+                tx + name_w + 2,
+                body_y + 1,
+                header_w - name_w - 2,
+                info.name_en,
+                Style::fg(C_DIM),
+                true,
+            );
+        }
+    } else if hover_slot.is_some() {
+        canvas.put_text(tx, body_y + 1, "空槽", Style::fg(C_DIM));
+    }
+
+    for (cell, rect) in metrics.slots().enumerate() {
+        let index = scroll_row * GRID_COLS + cell;
+        let Some(&id) = items.get(index) else {
+            canvas.fill_rect(rect.x, rect.y, rect.w, rect.h, C_SLOT_BOTTOM);
             continue;
         };
-        let focused = focus == item_index;
-        let equipped = block == view.selected_block;
+        let focused = hover_slot.is_none() && view.cursor == index;
+        let equipped = view.hotbar.contains(&Some(id));
         let bg = if focused {
             C_FOCUS
         } else if equipped {
@@ -540,136 +489,124 @@ pub fn draw_inventory(canvas: &mut Canvas, view: &InventoryView) {
         } else {
             C_SLOT_BOTTOM
         };
-        canvas.fill_rect(x, y, slot_w, slot_h, bg);
+        canvas.fill_rect(rect.x, rect.y, rect.w, rect.h, bg);
         if !focused && !equipped {
-            canvas.fill_rect(x, y, slot_w, 1, C_SLOT_TOP);
+            canvas.fill_rect(rect.x, rect.y, rect.w, 1, C_SLOT_TOP);
         }
         if focused {
-            canvas.set_cell(x, y, '▸', Style::fg_bold(C_AQUA));
+            draw_rule(canvas, rect.x + 1, rect.y, rect.w - 2, Style::fg(C_AQUA));
+            canvas.set_cell(rect.x, rect.y, '▸', Style::fg_bold(C_AQUA));
         }
         if equipped {
-            canvas.set_cell(x + slot_w - 1, y, '●', Style::fg(C_CORAL));
+            canvas.set_cell(rect.x + rect.w - 1, rect.y, '●', Style::fg(C_CORAL));
         }
-        let (icon_cols, icon_rows) = slot_icon_dims(block, slot_w, slot_h);
-        let icon_x = x + (slot_w - icon_cols as i32) / 2;
-        let icon_y = y + 1;
-        draw_block_art(
+        let (w, h) = slot_icon_dims(id, rect.w, rect.h);
+        let bounds = Rect {
+            x: rect.x + (rect.w - w) / 2,
+            y: rect.y + 1,
+            w,
+            h,
+        };
+        draw_block_art(canvas, bounds, id, bg, view.octant);
+    }
+    if items.is_empty() {
+        canvas.put_centered(
+            (metrics.grid_y0 + metrics.divider_y) / 2,
+            "  没有匹配的方块  ",
+            Style::fg(C_MUTED).with_bg(C_PANEL_HI),
+        );
+    } else if max_scroll != 0 {
+        let height = metrics.divider_y - metrics.grid_y0;
+        let thumb = (height * metrics.visible_rows as i32 / total_rows as i32).max(1);
+        let start = (height - thumb) * scroll_row as i32 / max_scroll as i32;
+        for offset in 0..height {
+            let color = if (start..start + thumb).contains(&offset) {
+                C_AQUA
+            } else {
+                C_RULE
+            };
+            canvas.set_cell(
+                px + panel.w - 3,
+                metrics.grid_y0 + offset,
+                '│',
+                Style::fg(color),
+            );
+        }
+    }
+
+    let shortcuts = metrics.hotbar();
+    let label_y = shortcuts[0].y - 1;
+    let left = metrics.grid_x0;
+    let last = shortcuts[GRID_COLS - 1];
+    let right = last.x + last.w;
+    if label_y != metrics.divider_y {
+        draw_rule(
             canvas,
-            icon_x,
-            icon_y,
-            block,
-            bg,
-            icon_cols,
-            icon_rows,
+            px + 3,
+            metrics.divider_y,
+            panel.w - 6,
+            Style::fg(C_RULE),
+        );
+    }
+    canvas.put_text(left, label_y, "快捷栏", Style::fg_bold(C_CREAM));
+    let action = if view.carried.is_some() {
+        "点击槽位放入"
+    } else if hover_slot.is_some() {
+        "点击交换  ·  右键清空"
+    } else if view.hotbar.iter().all(Option::is_some) {
+        "快捷栏已满  ·  右键清空"
+    } else {
+        "1–9 指定槽  ·  Enter 装备"
+    };
+    let action_x = right - Canvas::text_width(action) as i32;
+    canvas.put_text(action_x, label_y, action, Style::fg(C_AQUA));
+    if let Some(id) = view.carried {
+        let held = format!("已拾取  {}", def(id).name_zh);
+        draw_text_fitted(
+            canvas,
+            left + 9,
+            label_y,
+            action_x - left - 11,
+            &held,
+            Style::fg_bold(C_GOLD),
+            true,
+        );
+    } else if let (Some(_), Some(id)) = (view.search, preview) {
+        draw_text_fitted(
+            canvas,
+            left + 9,
+            label_y,
+            action_x - left - 11,
+            def(id).name_zh,
+            Style::fg_bold(C_GOLD),
+            true,
+        );
+    } else if preview.is_some_and(|id| view.hotbar.contains(&Some(id))) {
+        canvas.put_text(left + 9, label_y, "已装备", Style::fg_bold(C_CORAL));
+    }
+    for (index, rect) in shortcuts.into_iter().enumerate() {
+        draw_shortcut(
+            canvas,
+            rect,
+            index,
+            view.hotbar[index],
+            view.slot == index,
+            hover_slot == Some(index),
             view.octant,
         );
-        let digit = (col + 1).to_string();
-        let digit_style = if focused || equipped {
-            Style::fg_bold(C_CREAM)
-        } else if scroll_row + row == focus / GRID_COLS {
-            Style::fg(C_GOLD)
-        } else {
-            Style::fg(C_MUTED)
-        };
-        canvas.put_text(x + 1, y, &digit, digit_style);
     }
-
-    draw_rule(
-        canvas,
-        px + 3,
-        metrics.divider_y,
-        panel.w - 6,
-        Style::fg(C_RULE),
-    );
-    if items.is_empty() {
-        let message = "本分类暂无方块";
-        let message_w = Canvas::text_width(message) as i32;
-        let message_x = px + (panel.w - message_w) / 2;
-        let message_y = metrics.grid_y0 + (metrics.slot_h * metrics.visible_rows as i32) / 2;
-        canvas.fill_rect(message_x - 2, message_y, message_w + 4, 1, C_PANEL_ROW);
-        canvas.put_text(
-            message_x,
-            message_y,
-            message,
-            Style::fg(C_MUTED).with_bg(C_PANEL_ROW),
-        );
-        return;
-    }
-
-    let target_index = if focus < items.len() {
-        focus
+    let hint = if view.search.is_some() {
+        "方向键选格  ·  滚轮翻行  ·  右键清空  ·  Esc 返回分类"
+    } else if right - left >= 88 {
+        "/ 搜索 · Tab 切类 · 滚轮/PgUp/PgDn 翻行 · 点击取放 · Shift+左键填空 · 右键清空 · E 返回"
     } else {
-        items
-            .iter()
-            .position(|&block| block == view.selected_block)
-            .unwrap_or(0)
-    };
-    let target_block = items[target_index];
-    let info = def(target_block);
-    let large = metrics.detail_h >= DETAIL_H_LARGE;
-    let preview_w = if large { 14 } else { 8 };
-    let preview_x = px + 5;
-    let preview_y = metrics.detail_y;
-    canvas.fill_rect(
-        preview_x,
-        preview_y,
-        preview_w,
-        metrics.detail_h,
-        C_PANEL_HI,
-    );
-    let (preview_cols, preview_rows) = preview_icon_dims(target_block, large);
-    draw_block_art(
-        canvas,
-        preview_x + (preview_w - preview_cols as i32) / 2,
-        preview_y + (metrics.detail_h - preview_rows as i32) / 2,
-        target_block,
-        C_PANEL_HI,
-        preview_cols,
-        preview_rows,
-        view.octant,
-    );
-
-    let tx = preview_x + preview_w + 3;
-    let right_x = px + panel.w - 6;
-    let equipped = target_block == view.selected_block;
-    let (status, status_style) = if equipped {
-        ("已装备", Style::fg_bold(C_CORAL))
-    } else {
-        ("Enter / 点击选取", Style::fg(C_AQUA))
-    };
-    let status_x = right_x - Canvas::text_width(status) as i32;
-    canvas.put_text(status_x, preview_y, status, status_style);
-    draw_text_fitted(
-        canvas,
-        tx,
-        preview_y,
-        status_x - tx - 2,
-        info.name_zh,
-        Style::fg_bold(C_CREAM),
-        true,
-    );
-    let index_label = format!("第 {} / {} 件", target_index + 1, items.len());
-    let index_x = right_x - Canvas::text_width(&index_label) as i32;
-    canvas.put_text(index_x, preview_y + 1, &index_label, Style::fg(C_MUTED));
-    draw_text_fitted(
-        canvas,
-        tx,
-        preview_y + 1,
-        index_x - tx - 2,
-        info.name_en,
-        Style::fg(C_MUTED),
-        true,
-    );
-    let hint = if max_scroll > 0 {
-        "Tab 切类  ·  滚轮/PgUp/PgDn 翻行"
-    } else {
-        "Tab 切类  ·  方向键选格"
+        "/ 搜索 · Tab 切类 · PgUp/PgDn · 点击取放 · 右键清空 · E 返回"
     };
     draw_text_fitted(
         canvas,
-        tx,
-        preview_y + if large { 4 } else { 2 },
-        right_x - tx,
+        left,
+        last.y + last.h,
+        right - left,
         hint,
         Style::fg(C_MUTED),
         false,

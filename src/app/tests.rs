@@ -1,5 +1,5 @@
 use super::*;
-use crate::block::{BRICK, PLANKS};
+use crate::block::{inventory_tab_items, BRICK, PLANKS};
 use crate::world::load_world;
 
 fn test_app() -> App {
@@ -15,7 +15,6 @@ fn test_app_with_world(world: World, loaded_meta: Option<SaveMeta>) -> App {
         backup_pending: false,
         start_in_play: false,
         time_override: Some(16.8),
-        fps: 45,
         threads: Some(2),
         glyphs: GlyphMode::Octant,
         settings: Settings::default(),
@@ -79,16 +78,16 @@ fn hud_toggle_keeps_warning_messages_and_resets_on_input() {
             .map(|c| c.ch)
             .collect::<String>()
     };
-    let first_page = format!("1/{PALETTE_PAGES}");
-    assert!(text(&mut app).contains(first_page.as_str()));
+    let hotkey = "E ";
+    assert!(text(&mut app).contains(hotkey));
     app.handle_key(key);
     assert!(app.hud_hidden);
     assert_eq!(app.hud_idle, 0.0);
-    assert!(!text(&mut app).contains(first_page.as_str()));
+    assert!(!text(&mut app).contains(hotkey));
     app.toast("warning", ToastTone::Warn);
     assert!(text(&mut app).contains("warning"));
     app.handle_key(key);
-    assert!(text(&mut app).contains(first_page.as_str()));
+    assert!(text(&mut app).contains(hotkey));
 }
 
 #[test]
@@ -254,7 +253,6 @@ fn creating_new_world_saves_and_backs_up_current_progress() {
         backup_pending: false,
         start_in_play: true,
         time_override: Some(16.8),
-        fps: 45,
         threads: Some(2),
         glyphs: GlyphMode::Braille,
         settings: Settings::default(),
@@ -263,6 +261,8 @@ fn creating_new_world_saves_and_backs_up_current_progress() {
         initial_toast: None,
     });
     app.world.set(80, 50, 80, PLANKS);
+    app.hotbar[5] = Some(crate::block::LAST_BLOCK_ID);
+    app.slot = 5;
     app.mined = 3;
     assert!(app.save_current(false));
     app.world.set(81, 50, 80, BRICK);
@@ -275,6 +275,10 @@ fn creating_new_world_saves_and_backs_up_current_progress() {
     assert_eq!(old_world.seed, 100);
     assert_eq!(old_world.get(81, 50, 80), BRICK);
     assert_eq!(old_meta.mined, 3);
+    assert_eq!(old_meta.hotbar[5], Some(crate::block::LAST_BLOCK_ID));
+    assert_eq!(old_meta.slot, 5);
+    assert_eq!(app.hotbar, [None; 9]);
+    assert_eq!(app.slot, 0);
     let (new_world, _) = load_world(&save_path).unwrap();
     assert_eq!(new_world.seed, 42);
     let _ = fs::remove_dir_all(&directory);
@@ -297,7 +301,6 @@ fn replacing_an_older_save_keeps_a_backup_copy() {
         backup_pending: true,
         start_in_play: true,
         time_override: Some(16.8),
-        fps: 45,
         threads: Some(2),
         glyphs: GlyphMode::Braille,
         settings: Settings::default(),
@@ -439,6 +442,113 @@ fn tick_edit(app: &mut App, ticks: usize) {
 }
 
 #[test]
+fn door_use_is_latched_until_release_and_middle_click_copies_only_the_item() {
+    use crate::block::{with_state, OAK_DOOR};
+    let mut app = test_app();
+    app.enter_playing();
+    aim_at_edit_blocks(&mut app, &[(80, 56, 77)]);
+    app.world.set(80, 55, 78, with_state(OAK_DOOR, 16));
+    app.world.set(80, 56, 78, with_state(OAK_DOOR, 24));
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Middle));
+    assert_eq!(app.hotbar[0], Some(OAK_DOOR));
+    app.hotbar[0] = Some(PLANKS);
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Right));
+    assert_eq!(app.world.get(80, 56, 78), with_state(OAK_DOOR, 28));
+    let revision = app.world.revision();
+    tick_edit(&mut app, 9);
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Right));
+    assert_eq!(
+        app.world.revision(),
+        revision,
+        "holding use may not build through the door"
+    );
+    app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Right));
+    app.hotbar[0] = None;
+    app.player.pos = Vec3::new(78.5, 55., 78.5);
+    app.player.yaw = std::f32::consts::FRAC_PI_2;
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Right));
+    app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Right));
+    assert_eq!(app.world.get(80, 55, 78), with_state(OAK_DOOR, 16));
+    assert_eq!(app.placed, 0);
+    app.player.pos = Vec3::new(80.5, 55., 83.5);
+    app.player.yaw = 0.;
+    app.hotbar[0] = Some(PLANKS);
+    let mut click = mouse(MouseEventKind::Down(MouseButton::Right), 60, 20);
+    click.modifiers = KeyModifiers::SHIFT;
+    app.handle_mouse(click);
+    assert_eq!(app.world.get(80, 56, 79), PLANKS);
+    assert_eq!(app.world.get(80, 56, 78), with_state(OAK_DOOR, 24));
+}
+
+#[test]
+fn commands_plan_complete_doors_and_reject_bad_regions_without_partial_writes() {
+    use crate::block::{with_state, AIR, OAK_DOOR, OAK_SLAB, STONE};
+    let mut app = test_app();
+    app.enter_playing();
+    aim_at_edit_blocks(&mut app, &[]);
+    let set = |x, y, z, block| CommandAction::SetBlock { x, y, z, block };
+    let fill = |y1, y2| CommandAction::Fill {
+        x1: 79,
+        x2: 81,
+        y1,
+        y2,
+        z1: 78,
+        z2: 78,
+        block: OAK_DOOR,
+    };
+    assert!(app.apply_command(set(80, 55, 78, OAK_DOOR)).is_ok());
+    assert_eq!(app.world.get(80, 55, 78), OAK_DOOR);
+    assert_eq!(app.world.get(80, 56, 78), with_state(OAK_DOOR, 8));
+    assert!(app.apply_command(set(80, 56, 78, STONE)).is_ok());
+    assert_eq!(app.world.get(80, 55, 78), AIR);
+    let revision = app.world.revision();
+    assert!(app.apply_command(fill(55, 55)).is_err());
+    assert!(app.apply_command(fill(55, 57)).is_err());
+    assert!(app
+        .apply_command(set(79, WORLD_Y as i32 - 1, 78, OAK_DOOR))
+        .is_err());
+    assert_eq!(app.world.revision(), revision);
+    assert_eq!(app.world.get(79, 55, 78), AIR);
+    assert!(app.apply_command(fill(58, 55)).is_ok());
+    for x in 79..=81 {
+        for y in [55, 57] {
+            assert_eq!(app.world.get(x, y, 78), OAK_DOOR);
+            assert_eq!(app.world.get(x, y + 1, 78), with_state(OAK_DOOR, 8));
+        }
+    }
+    let remove = CommandAction::Fill {
+        x1: 79,
+        x2: 81,
+        y1: 56,
+        y2: 56,
+        z1: 78,
+        z2: 78,
+        block: AIR,
+    };
+    assert!(app.apply_command(remove).is_ok());
+    assert_eq!(app.world.get(79, 55, 78), AIR);
+    assert_eq!(app.world.get(79, 56, 78), AIR);
+    assert_eq!(app.world.get(79, 57, 78), OAK_DOOR);
+    // The player's feet occupy the upper half of y=55. A lower slab fits.
+    app.player.pos = Vec3::new(80.5, 55.5, 83.1);
+    assert!(app.apply_command(set(80, 55, 83, OAK_SLAB)).is_ok());
+    let revision = app.world.revision();
+    assert!(app.apply_command(set(80, 55, 83, STONE)).is_err());
+    assert_eq!(app.world.revision(), revision);
+    assert!(app.apply_command(set(80, 55, 83, AIR)).is_ok());
+    let revision = app.world.revision();
+    assert!(app.apply_command(set(80, 54, 83, OAK_DOOR)).is_err());
+    assert_eq!(app.world.revision(), revision);
+    // In the middle of the same cell the door's thin north panel no longer
+    // intersects the player. Repeating the command is idempotent.
+    app.player.pos.z = 83.5;
+    assert!(app.apply_command(set(80, 54, 83, OAK_DOOR)).is_ok());
+    let revision = app.world.revision();
+    assert!(app.apply_command(set(80, 54, 83, OAK_DOOR)).is_ok());
+    assert_eq!(app.world.revision(), revision);
+}
+
+#[test]
 fn holding_left_mouse_breaks_blocks_continuously() {
     let mut app = test_app();
     app.set_snapshot_view("play");
@@ -467,13 +577,14 @@ fn holding_right_mouse_places_blocks_continuously() {
     aim_at_edit_blocks(&mut app, &[(80, 56, 78)]);
     assert_eq!(app.target.map(|hit| hit.block), Some(BRICK));
     let placed = app.placed;
+    app.hotbar[0] = Some(PLANKS);
     app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Right));
     assert_eq!(app.placed, placed + 1, "first block places on press");
     tick_edit(&mut app, 3);
     assert_eq!(app.placed, placed + 2);
     tick_edit(&mut app, 3);
     assert_eq!(app.placed, placed + 3);
-    let block = HOTBARS[0][0];
+    let block = PLANKS;
     assert_eq!(app.world.get(80, 56, 79), block);
     assert_eq!(app.world.get(80, 56, 80), block);
     assert_eq!(app.world.get(80, 56, 81), block);
@@ -523,31 +634,21 @@ fn command_input_handles_chinese_ime_text_and_executes() {
     app.handle_paste("give 草方块");
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.mode, Mode::Playing);
-    assert_eq!(app.page, 0);
     assert_eq!(app.slot, 0);
-    assert_eq!(HOTBARS[0][0], crate::block::GRASS);
+    assert_eq!(app.hotbar[0], Some(crate::block::GRASS));
 
     // A newly equipped high-ID block must be placeable through ordinary mouse input.
-    app.execute_command("/give 黑色陶瓦".into(), 0, None, None, None);
-    assert_eq!(
-        palette_block(app.page, app.slot),
-        Some(crate::block::BLACK_TERRACOTTA)
-    );
+    app.execute_command("/give 黑色陶瓦".into(), 0, None, None);
+    assert_eq!(app.hotbar[app.slot], Some(crate::block::BLACK_TERRACOTTA));
     aim_at_edit_blocks(&mut app, &[(80, 56, 78)]);
     app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Right));
     app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Right));
     assert_eq!(app.world.get(80, 56, 79), crate::block::BLACK_TERRACOTTA);
-    app.execute_command(
-        "/fill 82 56 78 83 56 78 cut_copper".into(),
-        0,
-        None,
-        None,
-        None,
-    );
+    app.execute_command("/fill 82 56 78 83 56 78 cut_copper".into(), 0, None, None);
     for x in 82..=83 {
         assert_eq!(app.world.get(x, 56, 78), crate::block::CUT_COPPER);
     }
-    app.execute_command("/setblock 82 56 78 石英柱".into(), 0, None, None, None);
+    app.execute_command("/setblock 82 56 78 石英柱".into(), 0, None, None);
     assert_eq!(app.world.get(82, 56, 78), crate::block::QUARTZ_PILLAR);
 
     // Invalid commands keep the input open with inline feedback; Esc cancels.
@@ -570,9 +671,12 @@ fn inventory_opens_with_e_and_mouse_click_selects_block() {
     app.update(0.01);
     assert!(app.cursor_hidden, "gameplay hides the pointer cursor");
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-    assert!(matches!(app.mode, Mode::Inventory { .. }));
-    assert_eq!(app.inventory_tab, 2, "grass opens the Natural Blocks tab");
-    assert_eq!(app.inventory_cursor, 0);
+    assert!(matches!(app.mode, Mode::Inventory));
+    assert_eq!(
+        app.inventory.tab, 0,
+        "empty hand starts with Building Blocks"
+    );
+    assert_eq!(app.inventory.cursor, 0);
     app.update(0.01);
     assert!(!app.cursor_hidden, "inventory releases the pointer cursor");
     let rects = overlays::inventory_slot_rects(120, 36);
@@ -583,12 +687,47 @@ fn inventory_opens_with_e_and_mouse_click_selects_block() {
         (target.x + target.w / 2) as u16,
         (target.y + target.h / 2) as u16,
     );
+    assert_eq!(app.mode, Mode::Inventory);
+    assert_eq!(app.hotbar, [None; 9]);
+    let slot = overlays::inventory_hotbar_rects(120, 36)[4];
+    click_at(&mut app, slot.x as u16, slot.y as u16);
+    assert_eq!(app.hotbar[4], Some(inventory_tab_items(0)[10]));
+    assert_eq!(app.hotbar.iter().flatten().count(), 1);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert_eq!(app.mode, Mode::Playing);
+}
+
+#[test]
+fn empty_hand_never_places_and_pick_block_prefers_an_existing_slot() {
+    let mut app = test_app();
+    app.enter_playing();
+    aim_at_edit_blocks(&mut app, &[(80, 56, 78)]);
+    let revision = app.world.revision();
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Right));
+    tick_edit(&mut app, 5);
+    app.handle_pointer_event(pointer::PointerEvent::Up(MouseButton::Right));
+    assert_eq!(app.world.revision(), revision);
+    assert_eq!(app.placed, 0);
+    app.hotbar[0] = Some(PLANKS);
+    app.handle_pointer_event(pointer::PointerEvent::Down(MouseButton::Middle));
+    assert_eq!(app.slot, 1);
+    assert_eq!(app.hotbar[1], Some(BRICK));
+    app.handle_key(KeyEvent::new(KeyCode::Char('7'), KeyModifiers::NONE));
+    assert_eq!(app.slot, 6);
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Middle), 10, 10));
+    assert_eq!(app.slot, 1);
+    assert_eq!(app.hotbar[6], None);
+    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert_eq!(app.hotbar[1], None);
+    assert_eq!(app.hotbar[0], Some(PLANKS));
+    assert!(!app.equip_block(crate::block::AIR));
+    app.hotbar.fill(Some(BRICK));
+    assert!(app.equip_block(PLANKS));
+    assert_eq!(app.hotbar[1], Some(PLANKS));
     assert_eq!(
-        (app.page, app.slot),
-        crate::commands::hotbar_position(crate::block::OBSIDIAN).unwrap()
+        app.hotbar.iter().filter(|&&id| id == Some(BRICK)).count(),
+        8
     );
-    assert_eq!(HOTBARS[app.page][app.slot], crate::block::OBSIDIAN);
 }
 
 #[test]
@@ -597,61 +736,64 @@ fn inventory_tabs_switch_categories_and_move_grid_cursor() {
     app.set_snapshot_view("play");
     app.viewport_rows = 24;
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-    assert_eq!(app.inventory_tab, 2);
-    assert_eq!(app.inventory_cursor, 0);
+    app.select_inventory_tab(2);
+    assert_eq!(app.inventory.cursor, 0);
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.inventory_tab, 3);
-    assert!(matches!(app.mode, Mode::Inventory { .. }));
+    assert_eq!(app.inventory.tab, 3);
+    assert_eq!(app.mode, Mode::Inventory);
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(
-        app.inventory_tab, 0,
-        "tabs wrap from Function Blocks to Building Blocks"
-    );
-    assert!(matches!(app.mode, Mode::Inventory { .. }));
+    assert_eq!(app.inventory.tab, 4);
+    let last = crate::block::INVENTORY_TAB_COUNT - 1;
+    app.select_inventory_tab(last);
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.inventory.tab, 0, "last category wraps to building");
+    assert_eq!(app.mode, Mode::Inventory);
     app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
-    assert_eq!(
-        app.inventory_tab, 3,
-        "BackTab wraps from Building Blocks to Function Blocks"
-    );
+    assert_eq!(app.inventory.tab, last);
 
     app.select_inventory_tab(2);
-    assert_eq!(app.inventory_cursor, 0);
+    assert_eq!(app.inventory.cursor, 0);
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 1);
+    assert_eq!(app.inventory.cursor, 1);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 10);
+    assert_eq!(app.inventory.cursor, 10);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 28);
+    assert_eq!(app.inventory.cursor, 28);
     assert_eq!(
-        app.inventory_scroll, 1,
+        app.inventory.scroll, 1,
         "cursor moving below the viewport scrolls rows"
     );
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 37);
-    assert_eq!(app.inventory_scroll, 2);
+    assert_eq!(app.inventory.cursor, 37);
+    assert_eq!(app.inventory.scroll, 2);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 27);
+    assert_eq!(app.inventory.cursor, 27);
 
     let last_natural = inventory_tab_items(2).len() - 1;
-    app.inventory_cursor = last_natural;
-    app.ensure_inventory_visible();
+    app.inventory.cursor = last_natural;
+    app.inventory.resize(app.viewport_rows);
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, 0);
-    assert_eq!(app.inventory_scroll, 0);
+    assert_eq!(app.inventory.cursor, 0);
+    assert_eq!(app.inventory.scroll, 0);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    assert_eq!(app.inventory_cursor, last_natural);
+    assert_eq!(app.inventory.cursor, last_natural);
 
-    // 1–9 selects the column in the cursor's row.
-    app.inventory_cursor = 10;
+    // Number keys assign the focused item to a destination without closing.
+    app.inventory.cursor = 10;
     app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Inventory);
+    assert_eq!(app.hotbar[2], Some(inventory_tab_items(2)[10]));
+    assert_eq!(app.slot, 0);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.mode, Mode::Playing);
-    assert_eq!(HOTBARS[app.page][app.slot], crate::block::COAL_ORE);
-    assert_eq!(
-        (app.page, app.slot),
-        crate::commands::hotbar_position(crate::block::COAL_ORE).unwrap()
-    );
+    assert_eq!(app.hotbar[0], Some(inventory_tab_items(2)[11]));
+    assert_eq!(app.hotbar[2], Some(inventory_tab_items(2)[10]));
+    app.show_inventory();
+    assert_eq!(app.inventory.tab, 2);
+    assert_eq!(app.inventory.cursor, 11);
 }
 
 #[test]
@@ -660,58 +802,63 @@ fn inventory_mouse_wheel_switches_tabs_and_scrolls_compact_grid() {
     app.set_snapshot_view("play");
     app.viewport_rows = 45;
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-    assert_eq!(app.inventory_tab, 2);
-    // Natural Blocks now exceeds one desktop grid. A short tab still wraps.
+    app.select_inventory_tab(2);
+    // The grid scrolls independently from the tab strip, even in a long category.
     app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!((app.inventory_tab, app.inventory_scroll), (2, 1));
+    assert_eq!((app.inventory.tab, app.inventory.scroll), (2, 1));
     app.select_inventory_tab(3);
-    app.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(app.inventory_tab, 0, "a short tab wraps forward");
+    let strip = overlays::inventory_tab_rects(app.viewport_cols, app.viewport_rows)[3];
+    let (x, y) = ((strip.x + 1) as u16, (strip.y + 1) as u16);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, x, y));
+    assert_eq!(app.inventory.tab, 4);
+    app.select_inventory_tab(crate::block::INVENTORY_TAB_COUNT - 1);
+    app.handle_mouse(mouse(MouseEventKind::ScrollDown, x, y));
+    assert_eq!(app.inventory.tab, 0, "the tab strip wraps forward");
     app.select_inventory_tab(3);
-    app.handle_mouse(mouse(MouseEventKind::ScrollUp, 20, 10));
-    assert_eq!(app.inventory_tab, 2, "a short tab moves backwards");
-    assert_eq!(app.page, 0, "inventory tabs do not mutate the hotbar page");
+    app.handle_mouse(mouse(MouseEventKind::ScrollUp, x, y));
+    assert_eq!(app.inventory.tab, 2, "the tab strip moves backwards");
+    assert_eq!(app.hotbar, [None; 9]);
 
     let mut compact = test_app();
     compact.set_snapshot_view("play");
     compact.viewport_cols = 80;
     compact.viewport_rows = 24;
     compact.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-    assert_eq!(compact.inventory_tab, 2);
-    assert_eq!(compact.inventory_scroll, 0);
+    compact.select_inventory_tab(2);
+    assert_eq!(compact.inventory.scroll, 0);
     compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
     assert_eq!(
-        compact.inventory_tab, 2,
+        compact.inventory.tab, 2,
         "overflowing tabs scroll instead of switching"
     );
-    assert_eq!(compact.inventory_scroll, 1);
-    assert_eq!(compact.inventory_cursor, 9);
+    assert_eq!(compact.inventory.scroll, 1);
+    assert!((9..36).contains(&compact.inventory.cursor));
     compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
-    assert_eq!(compact.inventory_scroll, 2);
+    assert_eq!(compact.inventory.scroll, 2);
     let last_row =
         overlays::inventory_scroll_limit(compact.viewport_rows, inventory_tab_items(2).len());
     for _ in 0..=last_row {
         compact.handle_mouse(mouse(MouseEventKind::ScrollDown, 20, 10));
     }
     assert_eq!(
-        compact.inventory_scroll, last_row,
+        compact.inventory.scroll, last_row,
         "wheel stops at the last visible row"
     );
     for _ in 0..=last_row {
         compact.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
     }
-    assert_eq!(compact.inventory_scroll, 0);
+    assert_eq!(compact.inventory.scroll, 0);
 }
 
 #[test]
-fn inventory_tabs_click_switch_pages_and_select_blocks() {
+fn inventory_mouse_drag_click_swap_cancel_and_clear() {
     let mut app = test_app();
     app.set_snapshot_view("play");
     app.viewport_cols = 120;
     app.viewport_rows = 36;
     app.update(0.01);
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-    assert_eq!(app.inventory_tab, 2);
+    assert_eq!(app.inventory.tab, 0);
     let tabs = overlays::inventory_tab_rects(120, 36);
     let hover_target = tabs[1];
     app.handle_mouse(mouse(
@@ -719,14 +866,14 @@ fn inventory_tabs_click_switch_pages_and_select_blocks() {
         (hover_target.x + hover_target.w / 2) as u16,
         (hover_target.y + 1) as u16,
     ));
-    assert_eq!(app.inventory_hover_tab, Some(1));
+    assert_eq!(app.inventory.hover_tab(), Some(1));
     app.handle_mouse(mouse(MouseEventKind::Moved, 1, 1));
-    assert_eq!(app.inventory_hover_tab, None);
+    assert_eq!(app.inventory.hover_tab(), None);
     let tab = tabs[3];
     click_at(&mut app, (tab.x + tab.w / 2) as u16, (tab.y + 1) as u16);
-    assert_eq!(app.inventory_tab, 3);
-    assert_eq!(app.page, 0);
-    assert!(matches!(app.mode, Mode::Inventory { .. }));
+    assert_eq!(app.inventory.tab, 3);
+    assert_eq!(app.hotbar, [None; 9]);
+    assert!(matches!(app.mode, Mode::Inventory));
     let rects = overlays::inventory_slot_rects(120, 36);
     let target = rects[1];
     click_at(
@@ -734,35 +881,39 @@ fn inventory_tabs_click_switch_pages_and_select_blocks() {
         (target.x + target.w / 2) as u16,
         (target.y + target.h / 2) as u16,
     );
-    assert_eq!(app.mode, Mode::Playing);
-    assert_eq!(HOTBARS[app.page][app.slot], crate::block::FURNACE);
-    assert_eq!(
-        (app.page, app.slot),
-        crate::commands::hotbar_position(crate::block::FURNACE).unwrap()
-    );
-
-    // The Colored Blocks tab starts with the 16 wools; index 1 is orange wool.
-    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
-    let tabs = overlays::inventory_tab_rects(120, 36);
-    let colored = tabs[1];
-    click_at(
-        &mut app,
-        (colored.x + colored.w / 2) as u16,
-        (colored.y + 1) as u16,
-    );
-    assert_eq!(app.inventory_tab, 1);
-    let orange = overlays::inventory_slot_rects(120, 36)[1];
-    click_at(
-        &mut app,
-        (orange.x + orange.w / 2) as u16,
-        (orange.y + orange.h / 2) as u16,
-    );
-    assert_eq!(app.mode, Mode::Playing);
-    assert_eq!(HOTBARS[app.page][app.slot], crate::block::ORANGE_WOOL);
-    assert_eq!(
-        (app.page, app.slot),
-        crate::commands::hotbar_position(crate::block::ORANGE_WOOL).unwrap()
-    );
+    let slots = overlays::inventory_hotbar_rects(120, 36);
+    let click = |app: &mut App, rect: overlays::Rect| click_at(app, rect.x as u16, rect.y as u16);
+    click(&mut app, slots[4]);
+    assert_eq!(app.hotbar[4], Some(crate::block::FURNACE));
+    click(&mut app, tabs[1]);
+    assert_eq!(app.inventory.tab, 1);
+    let orange = rects[1];
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        orange.x as u16,
+        orange.y as u16,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        slots[6].x as u16,
+        slots[6].y as u16,
+    ));
+    assert_eq!(app.hotbar[6], Some(crate::block::ORANGE_WOOL));
+    click(&mut app, slots[4]);
+    click(&mut app, slots[6]);
+    assert_eq!(app.hotbar[4], Some(crate::block::ORANGE_WOOL));
+    assert_eq!(app.hotbar[6], Some(crate::block::FURNACE));
+    click(&mut app, slots[4]);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.hotbar[4], Some(crate::block::ORANGE_WOOL));
+    app.show_inventory();
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        slots[4].x as u16,
+        slots[4].y as u16,
+    ));
+    assert_eq!(app.hotbar[4], None);
+    assert_eq!(app.hotbar[6], Some(crate::block::FURNACE));
 }
 
 #[test]
@@ -894,7 +1045,6 @@ fn pause_menu_return_to_title_saves_and_stays_paused_on_failure() {
         backup_pending: false,
         start_in_play: true,
         time_override: Some(16.8),
-        fps: 45,
         threads: Some(2),
         glyphs: GlyphMode::Octant,
         settings: Settings::default(),
@@ -1071,7 +1221,6 @@ fn seed_command_saves_current_progress_before_switching() {
         backup_pending: false,
         start_in_play: true,
         time_override: Some(16.8),
-        fps: 45,
         threads: Some(2),
         glyphs: GlyphMode::Octant,
         settings: Settings::default(),
@@ -1121,7 +1270,6 @@ fn background_autosave_uses_delta_after_first_full_snapshot() {
         backup_pending: false,
         start_in_play: true,
         time_override: Some(16.8),
-        fps: 45,
         threads: Some(2),
         glyphs: GlyphMode::Braille,
         settings: Settings::default(),
@@ -1249,4 +1397,127 @@ fn fill_only_counts_new_non_air_blocks_as_placements() {
     app.placed = u64::MAX;
     assert!(app.apply_command(fill(BRICK)).is_ok());
     assert_eq!(app.placed, u64::MAX);
+}
+
+#[test]
+fn creative_search_handles_chinese_paste_english_text_and_empty_results() {
+    let mut app = test_app();
+    app.enter_playing();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    app.handle_key(key(KeyCode::Char('e')));
+    app.handle_key(key(KeyCode::Char('/')));
+    assert_eq!(app.mode, Mode::Inventory);
+    assert!(app.inventory.searching());
+    let expected: Vec<_> = (0..crate::block::BLOCK_COUNT)
+        .filter(|&id| crate::block::is_selectable(id))
+        .collect();
+    assert_eq!(app.inventory.items(), expected);
+    app.handle_paste("黑色陶瓦");
+    assert_eq!(app.inventory.items(), &[crate::block::BLACK_TERRACOTTA]);
+    app.handle_key(key(KeyCode::Char('6')));
+    assert_eq!(app.hotbar[5], Some(crate::block::BLACK_TERRACOTTA));
+    app.handle_key(key(KeyCode::Char('e')));
+    assert!(app.inventory.items().is_empty());
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.mode, Mode::Inventory);
+    assert_eq!(app.hotbar[0], None);
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.inventory.items(), &[crate::block::BLACK_TERRACOTTA]);
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.mode, Mode::Inventory);
+    assert!(!app.inventory.searching());
+    app.handle_key(key(KeyCode::Char('／')));
+    for c in "ＯＡＫ_log".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    assert_eq!(app.inventory.items().first(), Some(&crate::block::LOG));
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.mode, Mode::Playing);
+    assert_eq!(app.hotbar[0], Some(crate::block::LOG));
+    app.handle_key(key(KeyCode::Char('/')));
+    assert!(matches!(app.mode, Mode::Command { .. }));
+}
+
+#[test]
+fn quick_fill_uses_the_first_empty_slot_and_never_replaces_a_full_bar() {
+    let mut app = test_app();
+    app.hotbar = [Some(PLANKS); 9];
+    app.hotbar[2] = None;
+    app.hotbar[7] = None;
+    app.slot = 8;
+    app.show_inventory();
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    let high_id = crate::block::LAST_BLOCK_ID;
+    app.handle_paste(def(high_id).name_zh);
+    let cell = app
+        .inventory
+        .items()
+        .iter()
+        .position(|&id| id == high_id)
+        .unwrap();
+    let rect = overlays::inventory_slot_rects(app.viewport_cols, app.viewport_rows)[cell];
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        let mut event = mouse(kind, rect.x as u16, rect.y as u16);
+        event.modifiers = KeyModifiers::SHIFT;
+        app.handle_mouse(event);
+    }
+    assert_eq!(app.hotbar[2], Some(high_id));
+    assert_eq!(app.hotbar[7], None);
+    assert_eq!(app.slot, 8);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    assert_eq!(app.hotbar[7], Some(high_id));
+    let full = app.hotbar;
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    assert_eq!(app.hotbar, full);
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|toast| toast.text.contains("已满")));
+    assert_eq!(app.mode, Mode::Inventory);
+}
+
+#[test]
+fn numbered_backup_keeps_the_original_migration_copy() {
+    let dir = std::env::temp_dir().join(format!("octopus-numbered-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let world = dir.join("test.octo");
+    let first = backup_path(&world);
+    fs::write(&first, b"v4").unwrap();
+    let second = next_backup_path(&world);
+    assert_eq!(second, dir.join("test.backup-2.octo"));
+    fs::write(&world, b"v5").unwrap();
+    backup_world(&world, &second).unwrap();
+    assert_eq!(fs::read(&first).unwrap(), b"v4");
+    assert_eq!(fs::read(&second).unwrap(), b"v5");
+    for path in [first, second, world] {
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn creative_search_prioritizes_command_aliases_and_deduplicates_matches() {
+    let mut inventory = inventory::Inventory::default();
+    for (term, id) in [
+        ("glasspane", crate::block::GLASS_PANE),
+        ("minecraft:oak_door", crate::block::OAK_DOOR),
+        ("玻璃板", crate::block::GLASS_PANE),
+    ] {
+        inventory.append_query(term);
+        assert_eq!(inventory.items().first(), Some(&id));
+        assert_eq!(
+            inventory
+                .items()
+                .iter()
+                .filter(|&&matched| matched == id)
+                .count(),
+            1
+        );
+        inventory = inventory::Inventory::default();
+    }
 }

@@ -7,42 +7,47 @@ pub(super) fn antialias(pixels: &mut [[u8; 3]], width: usize, scratch: &mut Vec<
     }
     scratch.clear();
     scratch.extend_from_slice(pixels);
-    let luma = |[r, g, b]: [u8; 3]| (r as i32 * 3 + g as i32 * 6 + b as i32) / 10;
     for y in 1..pixels.len() / width - 1 {
-        for x in 1..width - 1 {
-            let i = y * width + x;
-            let center = scratch[i];
-            let c = luma(center);
-            let threshold = 18 + c / 12;
-            let pair = |offset: usize| {
-                let a = scratch[i - offset];
-                let b = scratch[i + offset];
-                let da = luma(a) - c;
-                let db = luma(b) - c;
-                if da.abs() > db.abs() {
-                    (a, da, db)
-                } else {
-                    (b, db, da)
-                }
-            };
-            let (h, dh, other_h) = pair(1);
-            if dh.abs() < threshold || other_h.abs() * 2 > dh.abs() {
-                continue;
+        antialias_row(&mut pixels[y * width..(y + 1) * width], scratch, y);
+    }
+}
+
+fn antialias_row(row: &mut [[u8; 3]], scratch: &[[u8; 3]], y: usize) {
+    let width = row.len();
+    let luma = |[r, g, b]: [u8; 3]| (r as i32 * 3 + g as i32 * 6 + b as i32) / 10;
+    for (x, output) in row.iter_mut().enumerate().take(width - 1).skip(1) {
+        let i = y * width + x;
+        let center = scratch[i];
+        let c = luma(center);
+        let threshold = 18 + c / 12;
+        let pair = |offset: usize| {
+            let a = scratch[i - offset];
+            let b = scratch[i + offset];
+            let da = luma(a) - c;
+            let db = luma(b) - c;
+            if da.abs() > db.abs() {
+                (a, da, db)
+            } else {
+                (b, db, da)
             }
-            let (v, dv, other_v) = pair(width);
-            if dv.abs() < threshold || other_v.abs() * 2 > dv.abs() || dh * dv <= 0 {
-                continue;
-            }
-            let contrast = dh.abs().min(dv.abs());
-            if (dh - dv).abs() > contrast {
-                continue;
-            }
-            let weight = ((contrast - threshold) * 2).min(72) as u32;
-            pixels[i] = std::array::from_fn(|k| {
-                let across = (h[k] as u32 + v[k] as u32) / 2;
-                ((center[k] as u32 * (256 - weight) + across * weight + 128) >> 8) as u8
-            });
+        };
+        let (h, dh, other_h) = pair(1);
+        if dh.abs() < threshold || other_h.abs() * 2 > dh.abs() {
+            continue;
         }
+        let (v, dv, other_v) = pair(width);
+        if dv.abs() < threshold || other_v.abs() * 2 > dv.abs() || dh * dv <= 0 {
+            continue;
+        }
+        let contrast = dh.abs().min(dv.abs());
+        if (dh - dv).abs() > contrast {
+            continue;
+        }
+        let weight = ((contrast - threshold) * 2).min(72) as u32;
+        *output = std::array::from_fn(|k| {
+            let across = (h[k] as u32 + v[k] as u32) / 2;
+            ((center[k] as u32 * (256 - weight) + across * weight + 128) >> 8) as u8
+        });
     }
 }
 
@@ -62,7 +67,7 @@ fn antialias_parallel(
     }
     scratch.clear();
     scratch.extend_from_slice(pixels);
-    let source = scratch.as_ptr() as usize;
+    let source = scratch.as_slice();
     let target = pixels.as_mut_ptr() as usize;
     let next_row = AtomicUsize::new(1);
     pool.execute(|_| loop {
@@ -70,58 +75,12 @@ fn antialias_parallel(
         if y + 1 >= height {
             break;
         }
-        let source = source as *const [u8; 3];
-        let target = target as *mut [u8; 3];
-        let row = y * width;
-        // SAFETY: `y` is in `1..height-1` and `x` is in `1..width-1`, so every
-        // read below (and its `±1` / `±width` neighbours) stays inside the
-        // `width * height` scratch buffer. The buffer is not mutated during the
-        // synchronous `pool.execute` call, and each worker owns distinct rows.
-        let read = |index: usize| unsafe { *source.add(index) };
-        for x in 1..width - 1 {
-            let i = row + x;
-            let center = read(i);
-            let c = (center[0] as i32 * 3 + center[1] as i32 * 6 + center[2] as i32) / 10;
-            let threshold = 18 + c / 12;
-            let left = read(i - 1);
-            let right = read(i + 1);
-            let dl = (left[0] as i32 * 3 + left[1] as i32 * 6 + left[2] as i32) / 10 - c;
-            let dr = (right[0] as i32 * 3 + right[1] as i32 * 6 + right[2] as i32) / 10 - c;
-            let (h, dh, other_h) = if dl.abs() > dr.abs() {
-                (left, dl, dr)
-            } else {
-                (right, dr, dl)
-            };
-            if dh.abs() < threshold || other_h.abs() * 2 > dh.abs() {
-                continue;
-            }
-            let up = read(i - width);
-            let down = read(i + width);
-            let du = (up[0] as i32 * 3 + up[1] as i32 * 6 + up[2] as i32) / 10 - c;
-            let dd = (down[0] as i32 * 3 + down[1] as i32 * 6 + down[2] as i32) / 10 - c;
-            let (v, dv, other_v) = if du.abs() > dd.abs() {
-                (up, du, dd)
-            } else {
-                (down, dd, du)
-            };
-            if dv.abs() < threshold || other_v.abs() * 2 > dv.abs() || dh * dv <= 0 {
-                continue;
-            }
-            let contrast = dh.abs().min(dv.abs());
-            if (dh - dv).abs() > contrast {
-                continue;
-            }
-            let weight = ((contrast - threshold) * 2).min(72) as u32;
-            // SAFETY: `i` is inside `0..width*height` as established above, and
-            // workers claim distinct rows via `next_row`, so no two threads
-            // write the same output pixel.
-            unsafe {
-                *target.add(i) = std::array::from_fn(|k| {
-                    let across = (h[k] as u32 + v[k] as u32) / 2;
-                    ((center[k] as u32 * (256 - weight) + across * weight + 128) >> 8) as u8
-                });
-            }
-        }
+        // SAFETY: each in-bounds row has one owner. The synchronous barrier
+        // prevents the pixel allocation from moving until all borrows end.
+        let row = unsafe {
+            std::slice::from_raw_parts_mut((target as *mut [u8; 3]).add(y * width), width)
+        };
+        antialias_row(row, source, y);
     });
 }
 
@@ -233,7 +192,6 @@ impl Renderer {
         }
     }
 
-    #[allow(dead_code)]
     pub fn render_settings(&self) -> RenderSettings {
         RenderSettings {
             view_distance: self.view_distance,
@@ -315,7 +273,17 @@ impl Renderer {
         let rise = ((light.y - 0.023) * (1 << TILE_SHIFT) as f32 * 15.9
             / (light.x.abs() + light.z.abs() + 0.046))
             .clamp(0.0, 128.0) as u16;
-        self.grids.prepare_shadows(rise / 4 * 4);
+        // A disc ray cannot cross the opposite half-plane when the central
+        // direction lies farther than one disc radius from the axis.
+        let sign = |v: f32| {
+            if v.abs() <= 0.023 {
+                0
+            } else {
+                v.signum() as i32
+            }
+        };
+        self.grids
+            .prepare_directional_shadows(rise / 4 * 4, [sign(light.x), sign(light.z)]);
         let env = TraceEnv {
             world,
             grids: &self.grids,

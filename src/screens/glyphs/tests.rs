@@ -1,0 +1,203 @@
+use super::*;
+
+#[test]
+fn octant_oklab_keeps_neutrals_and_separates_colours() {
+    assert!(oklab([0; 3]).length() < 0.0001);
+    assert!((oklab([255; 3]) - Vec3::new(1.0, 0.0, 0.0)).length() < 0.0001);
+    let red = oklab([255, 0, 0]);
+    assert!((red - Vec3::new(0.62796, 0.22486, 0.12585)).length() < 0.0001);
+    let (mask, _, _) = best_mask_and_colors(
+        [
+            [255, 0, 0],
+            [0, 0, 240],
+            [253, 1, 0],
+            [0, 0, 245],
+            [248, 0, 0],
+            [0, 0, 255],
+            [250, 3, 1],
+            [1, 0, 253],
+        ],
+        false,
+    );
+    assert!(matches!(mask, 0x55 | 0xaa));
+}
+
+#[test]
+fn quadrant_two_colour_fast_path_matches_full_scoring() {
+    fn slow(pixels: [Rgb; 4]) -> (char, Rgb, Rgb) {
+        let all_mean = mean_rgb(&pixels, 0x0f, true).0;
+        let mut best_mask = 15u8;
+        let mut best_fg = all_mean;
+        let mut best_bg = all_mean;
+        let mut best_score = u64::MAX;
+        for mask in 0u8..16 {
+            let (fg_raw, n_on) = mean_rgb(&pixels, mask, true);
+            let (bg_raw, n_off) = mean_rgb(&pixels, mask, false);
+            let fg = if n_on == 0 { bg_raw } else { fg_raw };
+            let bg = if n_off == 0 { fg } else { bg_raw };
+            let mut error = 0u64;
+            for (i, pixel) in pixels.iter().enumerate() {
+                let chosen = if (mask >> i) & 1 == 1 { fg } else { bg };
+                for channel in 0..3 {
+                    let diff = pixel[channel] as i32 - chosen[channel] as i32;
+                    error += (diff * diff) as u64;
+                }
+            }
+            let balance = if n_on == 2 {
+                0u64
+            } else if n_on == 1 || n_on == 3 {
+                2
+            } else {
+                4
+            };
+            let regularity = match mask {
+                0 | 3 | 5 | 6 | 9 | 10 | 12 | 15 => 0u64,
+                _ => 1,
+            };
+            let score = error * 64 + balance * 4 + regularity;
+            if score < best_score {
+                best_score = score;
+                best_mask = mask;
+                best_fg = fg;
+                best_bg = bg;
+            }
+        }
+        (QUAD_GLYPHS[best_mask as usize], best_fg, best_bg)
+    }
+    for (a, b) in [
+        ([0, 0, 0], [255, 255, 255]),
+        ([70, 120, 160], [30, 70, 100]),
+        ([12, 40, 200], [13, 41, 201]),
+        ([255, 0, 0], [0, 255, 0]),
+    ] {
+        for pattern in 1u8..15 {
+            let pixels = std::array::from_fn(|i| if (pattern >> i) & 1 == 1 { a } else { b });
+            assert_eq!(
+                best_quadrant(pixels),
+                slow(pixels),
+                "pattern {pattern:#06x} colors {a:?} {b:?}"
+            );
+        }
+    }
+    for color in [[0, 0, 0], [70, 120, 160], [255, 255, 255]] {
+        assert_eq!(best_quadrant([color; 4]), ('▀', color, color));
+    }
+}
+
+#[test]
+fn octant_table_recovers_every_supported_pattern_exactly() {
+    let chars = &*OCTANT_CHARS;
+    assert_eq!(OCTANT_GLYPHS.chars().count(), 256);
+    let fg = [238, 122, 54];
+    let bg = [18, 62, 142];
+    let mut checked = 0;
+    for mask in 0..256usize {
+        let mut pixels = [bg; 8];
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            if (mask >> i) & 1 == 1 {
+                *pixel = fg;
+            }
+        }
+        let (ch, got_fg, got_bg) = best_octant(pixels);
+        if mask == 0 {
+            assert_eq!(got_fg, bg);
+            assert_eq!(got_bg, bg);
+        } else if mask == 255 {
+            assert_eq!(got_fg, fg);
+            assert_eq!(got_bg, fg);
+        } else {
+            let actual_mask = chars
+                .iter()
+                .position(|candidate| *candidate == ch)
+                .expect("glyph must exist in the table");
+            let complement = actual_mask == (0xff ^ mask);
+            assert!(
+                actual_mask == mask || complement,
+                "mask {mask:#06x} decoded as {actual_mask:#06x} via {ch:?}"
+            );
+            let (want_fg, want_bg) = if complement { (bg, fg) } else { (fg, bg) };
+            assert_eq!(got_fg, want_fg, "fg for mask {mask:#06x}");
+            assert_eq!(got_bg, want_bg, "bg for mask {mask:#06x}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 256);
+}
+
+#[test]
+fn octant_buffer_produces_shadeable_square_pixel_cells() {
+    let mut canvas = Canvas::new(1, 1);
+    let top = [210, 140, 70];
+    let bottom = [30, 80, 150];
+    let mut pixels = Vec::new();
+    for _ in 0..2 {
+        pixels.extend_from_slice(&[top, top]);
+    }
+    for _ in 0..2 {
+        pixels.extend_from_slice(&[bottom, bottom]);
+    }
+    octant_pixels_to_canvas(&mut canvas, &pixels, 2, 4);
+    let cell = canvas.cells[0];
+    assert_eq!(cell.ch, '▀');
+    assert_eq!(cell.fg, top);
+    assert_eq!(cell.bg, bottom);
+    canvas.shade_rect_pixels(0, 0, 1, 1, 0.5, [0, 0, 0], 0.0);
+    assert_ne!(canvas.cells[0].fg, top);
+    assert_ne!(canvas.cells[0].bg, bottom);
+}
+
+#[test]
+fn parallel_octant_conversion_matches_serial_residuals() {
+    let pool = WorkerPool::new(4);
+    for (cols, rows) in [(40usize, 20usize), (37, 14), (53, 11), (39, 15)] {
+        let width_px = cols * 2;
+        let height_px = rows * 4;
+        let pixels = gradient_pixels(width_px, height_px);
+        let mut serial = Canvas::new(cols, rows);
+        octant_pixels_to_canvas(&mut serial, &pixels, width_px, height_px);
+        let mut parallel = Canvas::new(cols, rows);
+        octant_pixels_to_canvas_parallel(&mut parallel, &pixels, width_px, height_px, &pool);
+        assert_eq!(parallel.cells, serial.cells, "octant {cols}x{rows}");
+    }
+}
+
+fn gradient_pixels(width_px: usize, height_px: usize) -> Vec<Rgb> {
+    let mut pixels = Vec::with_capacity(width_px * height_px);
+    for y in 0..height_px {
+        for x in 0..width_px {
+            let hash = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663);
+            pixels.push([
+                ((x * 5 + y * 2 + (hash & 31) as usize) % 256) as u8,
+                ((x * 3 + y * 7 + ((hash >> 5) & 63) as usize) % 256) as u8,
+                ((x + y * 11 + ((hash >> 11) & 127) as usize) % 256) as u8,
+            ]);
+        }
+    }
+    pixels
+}
+
+#[test]
+fn parallel_glyph_modes_match_serial_conversion() {
+    let pool = WorkerPool::new(4);
+    for (cols, rows) in [(64usize, 65usize), (67, 41), (96, 33)] {
+        let pixels = gradient_pixels(cols * 2, rows * 4);
+
+        let mut serial = Canvas::new(cols, rows);
+        pixels_to_canvas(&mut serial, &pixels, cols * 2, rows * 4);
+        let mut parallel = Canvas::new(cols, rows);
+        pixels_to_canvas_parallel(&mut parallel, &pixels, cols * 2, rows * 4, &pool);
+        assert_eq!(parallel.cells, serial.cells, "half {cols}x{rows}");
+
+        let mut serial = Canvas::new(cols, rows);
+        quadrant_pixels_to_canvas(&mut serial, &pixels, cols * 2, rows * 4);
+        let mut parallel = Canvas::new(cols, rows);
+        quadrant_pixels_to_canvas_parallel(&mut parallel, &pixels, cols * 2, rows * 4, &pool);
+        assert_eq!(parallel.cells, serial.cells, "quad {cols}x{rows}");
+
+        let mut serial = Canvas::new(cols, rows);
+        braille_pixels_to_canvas(&mut serial, &pixels, cols * 2, rows * 4);
+        let mut parallel = Canvas::new(cols, rows);
+        braille_pixels_to_canvas_parallel(&mut parallel, &pixels, cols * 2, rows * 4, &pool);
+        assert_eq!(parallel.cells, serial.cells, "braille {cols}x{rows}");
+    }
+}

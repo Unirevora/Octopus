@@ -2,184 +2,176 @@
 mod expansion;
 pub(crate) use expansion::*;
 
-pub const AIR: u8 = 0;
-pub const GRASS: u8 = 1;
-pub const DIRT: u8 = 2;
-pub const STONE: u8 = 3;
-pub const COBBLE: u8 = 4;
-pub const SAND: u8 = 5;
-pub const LOG: u8 = 6;
-pub const LEAVES: u8 = 7;
-pub const PINE_LEAVES: u8 = 8;
-pub const PLANKS: u8 = 9;
-pub const BRICK: u8 = 10;
-pub const GLASS: u8 = 11;
-pub const SNOW: u8 = 12;
-pub const GLOWSTONE: u8 = 13;
-pub const WATER: u8 = 14;
-pub const STONE_BRICKS: u8 = 15;
-pub const MOSSY_COBBLE: u8 = 16;
-pub const OBSIDIAN: u8 = 17;
-pub const ICE: u8 = 18;
-pub const SEA_LANTERN: u8 = 19;
-pub const BEDROCK: u8 = 20;
-pub const CACTUS: u8 = 21;
-pub const PODZOL: u8 = 22;
-pub const RED_SAND: u8 = 23;
-pub const GRAVEL: u8 = 24;
-pub const CLAY: u8 = 25;
-pub const SPRUCE_LOG: u8 = 26;
-pub const BIRCH_LOG: u8 = 27;
-pub const BIRCH_LEAVES: u8 = 28;
-pub const MOSS_BLOCK: u8 = 29;
-pub const PUMPKIN: u8 = 30;
-pub const COAL_ORE: u8 = 31;
-pub const IRON_ORE: u8 = 32;
-pub const GOLD_ORE: u8 = 33;
-pub const DIAMOND_ORE: u8 = 34;
-pub const EMERALD_ORE: u8 = 35;
-pub const LAPIS_ORE: u8 = 36;
-pub const COAL_BLOCK: u8 = 37;
-pub const IRON_BLOCK: u8 = 38;
-pub const GOLD_BLOCK: u8 = 39;
-pub const DIAMOND_BLOCK: u8 = 40;
-pub const EMERALD_BLOCK: u8 = 41;
-pub const LAPIS_BLOCK: u8 = 42;
-pub const SPRUCE_PLANKS: u8 = 43;
-pub const BIRCH_PLANKS: u8 = 44;
-pub const MOSSY_STONE_BRICKS: u8 = 45;
-pub const CRACKED_STONE_BRICKS: u8 = 46;
-pub const CHISELED_STONE_BRICKS: u8 = 47;
-pub const SANDSTONE: u8 = 48;
-pub const RED_SANDSTONE: u8 = 49;
-pub const TERRACOTTA: u8 = 50;
-pub const BOOKSHELF: u8 = 51;
-pub const CRAFTING_TABLE: u8 = 52;
-pub const FURNACE: u8 = 53;
-pub const WHITE_WOOL: u8 = 54;
-pub const RED_WOOL: u8 = 55;
-pub const BLUE_WOOL: u8 = 56;
-pub const JUNGLE_LOG: u8 = 57;
-pub const JUNGLE_LEAVES: u8 = 58;
-pub const ACACIA_LOG: u8 = 59;
-pub const ACACIA_LEAVES: u8 = 60;
-pub const DARK_OAK_LOG: u8 = 61;
-pub const DARK_OAK_LEAVES: u8 = 62;
-pub const SHORT_GRASS: u8 = 63;
-pub const FERN: u8 = 64;
-pub const POPPY: u8 = 65;
-pub const DANDELION: u8 = 66;
-pub const CORNFLOWER: u8 = 67;
-pub const OXEYE_DAISY: u8 = 68;
-pub const RED_MUSHROOM: u8 = 69;
-pub const BROWN_MUSHROOM: u8 = 70;
-pub const DEAD_BUSH: u8 = 71;
-pub const ORANGE_WOOL: u8 = 72;
-pub const MAGENTA_WOOL: u8 = 73;
-pub const LIGHT_BLUE_WOOL: u8 = 74;
-pub const YELLOW_WOOL: u8 = 75;
-pub const LIME_WOOL: u8 = 76;
-pub const PINK_WOOL: u8 = 77;
-pub const GRAY_WOOL: u8 = 78;
-pub const LIGHT_GRAY_WOOL: u8 = 79;
-pub const CYAN_WOOL: u8 = 80;
-pub const PURPLE_WOOL: u8 = 81;
-pub const BROWN_WOOL: u8 = 82;
-pub const GREEN_WOOL: u8 = 83;
-pub const BLACK_WOOL: u8 = 84;
-pub const WHITE_STAINED_GLASS: u8 = 85;
-pub const ORANGE_STAINED_GLASS: u8 = 86;
-pub const MAGENTA_STAINED_GLASS: u8 = 87;
-pub const LIGHT_BLUE_STAINED_GLASS: u8 = 88;
-pub const YELLOW_STAINED_GLASS: u8 = 89;
-pub const LIME_STAINED_GLASS: u8 = 90;
-pub const PINK_STAINED_GLASS: u8 = 91;
-pub const GRAY_STAINED_GLASS: u8 = 92;
-pub const LIGHT_GRAY_STAINED_GLASS: u8 = 93;
-pub const CYAN_STAINED_GLASS: u8 = 94;
-pub const PURPLE_STAINED_GLASS: u8 = 95;
-pub const BLUE_STAINED_GLASS: u8 = 96;
-pub const BROWN_STAINED_GLASS: u8 = 97;
-pub const GREEN_STAINED_GLASS: u8 = 98;
-pub const RED_STAINED_GLASS: u8 = 99;
-pub const BLACK_STAINED_GLASS: u8 = 100;
-pub const BLOCK_COUNT: u8 = {
-    let count = EXPANSION_START as usize + MATERIALS.len();
+#[path = "block/shapes.rs"]
+mod shapes;
+pub(crate) use shapes::*;
+
+/// World storage reserves the final byte value for extended block IDs.
+/// Public IDs must not be narrowed when used in commands, hotbars or textures.
+pub type BlockId = u16;
+
+pub const AIR: BlockId = 0;
+pub const GRASS: BlockId = 1;
+pub const DIRT: BlockId = 2;
+pub const STONE: BlockId = 3;
+pub const COBBLE: BlockId = 4;
+pub const SAND: BlockId = 5;
+pub const LOG: BlockId = 6;
+pub const LEAVES: BlockId = 7;
+pub const PINE_LEAVES: BlockId = 8;
+pub const PLANKS: BlockId = 9;
+pub const BRICK: BlockId = 10;
+pub const GLASS: BlockId = 11;
+pub const SNOW: BlockId = 12;
+pub const GLOWSTONE: BlockId = 13;
+pub const WATER: BlockId = 14;
+pub const STONE_BRICKS: BlockId = 15;
+pub const MOSSY_COBBLE: BlockId = 16;
+pub const OBSIDIAN: BlockId = 17;
+pub const ICE: BlockId = 18;
+pub const SEA_LANTERN: BlockId = 19;
+pub const BEDROCK: BlockId = 20;
+pub const CACTUS: BlockId = 21;
+pub const PODZOL: BlockId = 22;
+pub const RED_SAND: BlockId = 23;
+pub const GRAVEL: BlockId = 24;
+pub const CLAY: BlockId = 25;
+pub const SPRUCE_LOG: BlockId = 26;
+pub const BIRCH_LOG: BlockId = 27;
+pub const BIRCH_LEAVES: BlockId = 28;
+pub const MOSS_BLOCK: BlockId = 29;
+pub const PUMPKIN: BlockId = 30;
+pub const COAL_ORE: BlockId = 31;
+pub const IRON_ORE: BlockId = 32;
+pub const GOLD_ORE: BlockId = 33;
+pub const DIAMOND_ORE: BlockId = 34;
+pub const EMERALD_ORE: BlockId = 35;
+pub const LAPIS_ORE: BlockId = 36;
+pub const COAL_BLOCK: BlockId = 37;
+pub const IRON_BLOCK: BlockId = 38;
+pub const GOLD_BLOCK: BlockId = 39;
+pub const DIAMOND_BLOCK: BlockId = 40;
+pub const EMERALD_BLOCK: BlockId = 41;
+pub const LAPIS_BLOCK: BlockId = 42;
+pub const SPRUCE_PLANKS: BlockId = 43;
+pub const BIRCH_PLANKS: BlockId = 44;
+pub const MOSSY_STONE_BRICKS: BlockId = 45;
+pub const CRACKED_STONE_BRICKS: BlockId = 46;
+pub const CHISELED_STONE_BRICKS: BlockId = 47;
+pub const SANDSTONE: BlockId = 48;
+pub const RED_SANDSTONE: BlockId = 49;
+pub const TERRACOTTA: BlockId = 50;
+pub const BOOKSHELF: BlockId = 51;
+pub const CRAFTING_TABLE: BlockId = 52;
+pub const FURNACE: BlockId = 53;
+pub const WHITE_WOOL: BlockId = 54;
+pub const RED_WOOL: BlockId = 55;
+pub const BLUE_WOOL: BlockId = 56;
+pub const JUNGLE_LOG: BlockId = 57;
+pub const JUNGLE_LEAVES: BlockId = 58;
+pub const ACACIA_LOG: BlockId = 59;
+pub const ACACIA_LEAVES: BlockId = 60;
+pub const DARK_OAK_LOG: BlockId = 61;
+pub const DARK_OAK_LEAVES: BlockId = 62;
+pub const SHORT_GRASS: BlockId = 63;
+pub const FERN: BlockId = 64;
+pub const POPPY: BlockId = 65;
+pub const DANDELION: BlockId = 66;
+pub const CORNFLOWER: BlockId = 67;
+pub const OXEYE_DAISY: BlockId = 68;
+pub const RED_MUSHROOM: BlockId = 69;
+pub const BROWN_MUSHROOM: BlockId = 70;
+pub const DEAD_BUSH: BlockId = 71;
+pub const ORANGE_WOOL: BlockId = 72;
+pub const MAGENTA_WOOL: BlockId = 73;
+pub const LIGHT_BLUE_WOOL: BlockId = 74;
+pub const YELLOW_WOOL: BlockId = 75;
+pub const LIME_WOOL: BlockId = 76;
+pub const PINK_WOOL: BlockId = 77;
+pub const GRAY_WOOL: BlockId = 78;
+pub const LIGHT_GRAY_WOOL: BlockId = 79;
+pub const CYAN_WOOL: BlockId = 80;
+pub const PURPLE_WOOL: BlockId = 81;
+pub const BROWN_WOOL: BlockId = 82;
+pub const GREEN_WOOL: BlockId = 83;
+pub const BLACK_WOOL: BlockId = 84;
+pub const WHITE_STAINED_GLASS: BlockId = 85;
+pub const ORANGE_STAINED_GLASS: BlockId = 86;
+pub const MAGENTA_STAINED_GLASS: BlockId = 87;
+pub const LIGHT_BLUE_STAINED_GLASS: BlockId = 88;
+pub const YELLOW_STAINED_GLASS: BlockId = 89;
+pub const LIME_STAINED_GLASS: BlockId = 90;
+pub const PINK_STAINED_GLASS: BlockId = 91;
+pub const GRAY_STAINED_GLASS: BlockId = 92;
+pub const LIGHT_GRAY_STAINED_GLASS: BlockId = 93;
+pub const CYAN_STAINED_GLASS: BlockId = 94;
+pub const PURPLE_STAINED_GLASS: BlockId = 95;
+pub const BLUE_STAINED_GLASS: BlockId = 96;
+pub const BROWN_STAINED_GLASS: BlockId = 97;
+pub const GREEN_STAINED_GLASS: BlockId = 98;
+pub const RED_STAINED_GLASS: BlockId = 99;
+pub const BLACK_STAINED_GLASS: BlockId = 100;
+pub const BLOCK_COUNT: BlockId = {
+    assert!(EXPANSION_START as usize + MATERIALS.len() == SHAPE_START as usize);
+    let count = SHAPE_START as usize + SHAPES.len();
     // This is an exclusive bound, not an assignable ID. EMPTY_SLOT must remain invalid.
-    assert!(count <= EMPTY_SLOT as usize);
-    count as u8
+    assert!(count <= ID_LIMIT as usize);
+    count as BlockId
 };
-pub const LAST_BLOCK_ID: u8 = BLOCK_COUNT - 1;
-pub const EMPTY_SLOT: u8 = u8::MAX;
+pub const LAST_BLOCK_ID: BlockId = BLOCK_COUNT - 1;
+pub const EMPTY_SLOT: BlockId = BlockId::MAX;
 
 #[inline]
-pub const fn is_environment_plant(id: u8) -> bool {
+pub const fn is_environment_plant(id: BlockId) -> bool {
     id >= SHORT_GRASS && id <= DEAD_BUSH
 }
 
 #[inline]
-pub const fn is_stained_glass(id: u8) -> bool {
-    id >= WHITE_STAINED_GLASS && id <= BLACK_STAINED_GLASS
+pub const fn is_stained_glass(id: BlockId) -> bool {
+    matches!(canonical(id), WHITE_STAINED_GLASS..=BLACK_STAINED_GLASS | WHITE_STAINED_GLASS_PANE..=BLACK_STAINED_GLASS_PANE)
 }
 
 #[inline]
-pub const fn is_glass(id: u8) -> bool {
-    id == GLASS || is_stained_glass(id)
+pub const fn is_glass(id: BlockId) -> bool {
+    matches!(canonical(id), GLASS | GLASS_PANE) || is_stained_glass(id)
 }
 
 pub const LIGHT_TRANSPARENT: u8 = 0;
 pub const LIGHT_OPAQUE: u8 = 1;
 pub const LIGHT_FOLIAGE: u8 = 2;
 
-const fn build_light_classes() -> [u8; 256] {
-    let mut table = [LIGHT_TRANSPARENT; 256];
-    let mut index = 0usize;
-    while index < 256 {
-        let block = index as u8;
-        if index < BLOCK_COUNT as usize {
-            // Environment plants are thin crossed planes, not full cubes:
-            // treating their cell as foliage would cast a full-block shadow
-            // onto the ground and shade every plant with its own cell.
-            if matches!(
-                block,
-                LEAVES
-                    | PINE_LEAVES
-                    | BIRCH_LEAVES
-                    | JUNGLE_LEAVES
-                    | ACACIA_LEAVES
-                    | DARK_OAK_LEAVES
-            ) {
-                table[index] = LIGHT_FOLIAGE;
-            } else if !matches!(block, AIR | WATER | ICE) && !is_glass(block) {
-                table[index] = if is_environment_plant(block) {
-                    LIGHT_TRANSPARENT
-                } else {
-                    LIGHT_OPAQUE
-                };
-            }
+const fn build_light_classes() -> [u8; BLOCK_COUNT as usize] {
+    let mut table = [LIGHT_TRANSPARENT; BLOCK_COUNT as usize];
+    let mut index = 0;
+    while index < table.len() {
+        let block = index as BlockId;
+        if matches!(
+            block,
+            LEAVES | PINE_LEAVES | BIRCH_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES | DARK_OAK_LEAVES
+        ) {
+            table[index] = LIGHT_FOLIAGE;
+        } else if DEFS[index].blocks_light {
+            table[index] = LIGHT_OPAQUE;
         }
         index += 1;
     }
     table
 }
 
-pub static LIGHT_CLASSES: [u8; 256] = build_light_classes();
+pub static LIGHT_CLASSES: [u8; BLOCK_COUNT as usize] = build_light_classes();
 
 #[derive(Clone, Copy, Debug)]
 pub struct BlockDef {
-    #[allow(dead_code)]
-    pub id: u8,
+    pub id: BlockId,
     pub name_zh: &'static str,
     pub name_en: &'static str,
-    #[allow(dead_code)]
     pub solid: bool,
-    #[allow(dead_code)]
     pub blocks_light: bool,
     pub emissive: f32,
 }
 
 const fn make_def(
-    id: u8,
+    id: BlockId,
     name_zh: &'static str,
     name_en: &'static str,
     solid: bool,
@@ -439,377 +431,30 @@ pub static DEFS: [BlockDef; BLOCK_COUNT as usize] = {
         defs[i + m] = def;
         m += 1;
     }
+    let mut j = 0;
+    while j < SHAPES.len() {
+        let item = SHAPES[j].definition;
+        assert!(item.id as usize == i + m + j);
+        defs[i + m + j] = item;
+        j += 1;
+    }
     defs
 };
-
-pub const PALETTE_PAGES: usize = 30;
-
-pub const HOTBARS: [[u8; 9]; PALETTE_PAGES] = [
-    [
-        GRASS, DIRT, PODZOL, STONE, COBBLE, SAND, RED_SAND, GRAVEL, CLAY,
-    ],
-    [
-        LOG,
-        SPRUCE_LOG,
-        BIRCH_LOG,
-        LEAVES,
-        PINE_LEAVES,
-        BIRCH_LEAVES,
-        CACTUS,
-        MOSS_BLOCK,
-        PUMPKIN,
-    ],
-    [
-        COAL_ORE,
-        IRON_ORE,
-        GOLD_ORE,
-        DIAMOND_ORE,
-        EMERALD_ORE,
-        LAPIS_ORE,
-        COAL_BLOCK,
-        IRON_BLOCK,
-        GOLD_BLOCK,
-    ],
-    [
-        DIAMOND_BLOCK,
-        EMERALD_BLOCK,
-        LAPIS_BLOCK,
-        GLOWSTONE,
-        SEA_LANTERN,
-        OBSIDIAN,
-        ICE,
-        SNOW,
-        GLASS,
-    ],
-    [
-        PLANKS,
-        SPRUCE_PLANKS,
-        BIRCH_PLANKS,
-        BRICK,
-        STONE_BRICKS,
-        MOSSY_COBBLE,
-        MOSSY_STONE_BRICKS,
-        CRACKED_STONE_BRICKS,
-        CHISELED_STONE_BRICKS,
-    ],
-    [
-        SANDSTONE,
-        RED_SANDSTONE,
-        TERRACOTTA,
-        BOOKSHELF,
-        CRAFTING_TABLE,
-        FURNACE,
-        WHITE_WOOL,
-        RED_WOOL,
-        BLUE_WOOL,
-    ],
-    [
-        JUNGLE_LOG,
-        JUNGLE_LEAVES,
-        ACACIA_LOG,
-        ACACIA_LEAVES,
-        DARK_OAK_LOG,
-        DARK_OAK_LEAVES,
-        SHORT_GRASS,
-        FERN,
-        DEAD_BUSH,
-    ],
-    [
-        POPPY,
-        DANDELION,
-        CORNFLOWER,
-        OXEYE_DAISY,
-        RED_MUSHROOM,
-        BROWN_MUSHROOM,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-    ],
-    [
-        ORANGE_WOOL,
-        MAGENTA_WOOL,
-        LIGHT_BLUE_WOOL,
-        YELLOW_WOOL,
-        LIME_WOOL,
-        PINK_WOOL,
-        GRAY_WOOL,
-        LIGHT_GRAY_WOOL,
-        CYAN_WOOL,
-    ],
-    [
-        PURPLE_WOOL,
-        BROWN_WOOL,
-        GREEN_WOOL,
-        BLACK_WOOL,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-    ],
-    [
-        WHITE_STAINED_GLASS,
-        ORANGE_STAINED_GLASS,
-        MAGENTA_STAINED_GLASS,
-        LIGHT_BLUE_STAINED_GLASS,
-        YELLOW_STAINED_GLASS,
-        LIME_STAINED_GLASS,
-        PINK_STAINED_GLASS,
-        GRAY_STAINED_GLASS,
-        LIGHT_GRAY_STAINED_GLASS,
-    ],
-    [
-        CYAN_STAINED_GLASS,
-        PURPLE_STAINED_GLASS,
-        BLUE_STAINED_GLASS,
-        BROWN_STAINED_GLASS,
-        GREEN_STAINED_GLASS,
-        RED_STAINED_GLASS,
-        BLACK_STAINED_GLASS,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-    ],
-    [
-        GRANITE,
-        POLISHED_GRANITE,
-        DIORITE,
-        POLISHED_DIORITE,
-        ANDESITE,
-        POLISHED_ANDESITE,
-        CALCITE,
-        TUFF,
-        SMOOTH_BASALT,
-    ],
-    [
-        DEEPSLATE,
-        COBBLED_DEEPSLATE,
-        POLISHED_DEEPSLATE,
-        DEEPSLATE_BRICKS,
-        DEEPSLATE_TILES,
-        CHISELED_DEEPSLATE,
-        BASALT,
-        POLISHED_BASALT,
-        BLACKSTONE,
-    ],
-    [
-        PRISMARINE,
-        PRISMARINE_BRICKS,
-        DARK_PRISMARINE,
-        QUARTZ_BLOCK,
-        QUARTZ_BRICKS,
-        QUARTZ_PILLAR,
-        SMOOTH_QUARTZ,
-        END_STONE,
-        END_STONE_BRICKS,
-    ],
-    [
-        COPPER_BLOCK,
-        EXPOSED_COPPER,
-        WEATHERED_COPPER,
-        OXIDIZED_COPPER,
-        CUT_COPPER,
-        EXPOSED_CUT_COPPER,
-        WEATHERED_CUT_COPPER,
-        OXIDIZED_CUT_COPPER,
-        AMETHYST_BLOCK,
-    ],
-    [
-        JUNGLE_PLANKS,
-        ACACIA_PLANKS,
-        DARK_OAK_PLANKS,
-        CHERRY_PLANKS,
-        MANGROVE_PLANKS,
-        BAMBOO_PLANKS,
-        BAMBOO_MOSAIC,
-        CHERRY_LOG,
-        MANGROVE_LOG,
-    ],
-    [
-        MUD,
-        PACKED_MUD,
-        MUD_BRICKS,
-        NETHERRACK,
-        NETHER_BRICKS,
-        RED_NETHER_BRICKS,
-        CRYING_OBSIDIAN,
-        SHROOMLIGHT,
-        OCHRE_FROGLIGHT,
-    ],
-    [
-        WHITE_CONCRETE,
-        ORANGE_CONCRETE,
-        MAGENTA_CONCRETE,
-        LIGHT_BLUE_CONCRETE,
-        YELLOW_CONCRETE,
-        LIME_CONCRETE,
-        PINK_CONCRETE,
-        GRAY_CONCRETE,
-        LIGHT_GRAY_CONCRETE,
-    ],
-    [
-        CYAN_CONCRETE,
-        PURPLE_CONCRETE,
-        BLUE_CONCRETE,
-        BROWN_CONCRETE,
-        GREEN_CONCRETE,
-        RED_CONCRETE,
-        BLACK_CONCRETE,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-    ],
-    [
-        WHITE_TERRACOTTA,
-        ORANGE_TERRACOTTA,
-        MAGENTA_TERRACOTTA,
-        LIGHT_BLUE_TERRACOTTA,
-        YELLOW_TERRACOTTA,
-        LIME_TERRACOTTA,
-        PINK_TERRACOTTA,
-        GRAY_TERRACOTTA,
-        LIGHT_GRAY_TERRACOTTA,
-    ],
-    [
-        CYAN_TERRACOTTA,
-        PURPLE_TERRACOTTA,
-        BLUE_TERRACOTTA,
-        BROWN_TERRACOTTA,
-        GREEN_TERRACOTTA,
-        RED_TERRACOTTA,
-        BLACK_TERRACOTTA,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-    ],
-    [
-        POLISHED_TUFF,
-        TUFF_BRICKS,
-        CHISELED_TUFF,
-        CHISELED_TUFF_BRICKS,
-        SMOOTH_SANDSTONE,
-        CUT_SANDSTONE,
-        CHISELED_SANDSTONE,
-        SMOOTH_RED_SANDSTONE,
-        CUT_RED_SANDSTONE,
-    ],
-    [
-        CHISELED_RED_SANDSTONE,
-        CHISELED_QUARTZ_BLOCK,
-        PURPUR_BLOCK,
-        PURPUR_PILLAR,
-        POLISHED_BLACKSTONE,
-        POLISHED_BLACKSTONE_BRICKS,
-        CRACKED_POLISHED_BLACKSTONE_BRICKS,
-        CHISELED_POLISHED_BLACKSTONE,
-        GILDED_BLACKSTONE,
-    ],
-    [
-        STRIPPED_OAK_LOG,
-        STRIPPED_SPRUCE_LOG,
-        STRIPPED_BIRCH_LOG,
-        STRIPPED_JUNGLE_LOG,
-        STRIPPED_ACACIA_LOG,
-        STRIPPED_DARK_OAK_LOG,
-        STRIPPED_CHERRY_LOG,
-        STRIPPED_MANGROVE_LOG,
-        BAMBOO_BLOCK,
-    ],
-    [
-        CRIMSON_PLANKS,
-        WARPED_PLANKS,
-        CRIMSON_STEM,
-        WARPED_STEM,
-        STRIPPED_CRIMSON_STEM,
-        STRIPPED_WARPED_STEM,
-        CRACKED_NETHER_BRICKS,
-        CHISELED_NETHER_BRICKS,
-        MAGMA_BLOCK,
-    ],
-    [
-        CHISELED_COPPER,
-        EXPOSED_CHISELED_COPPER,
-        WEATHERED_CHISELED_COPPER,
-        OXIDIZED_CHISELED_COPPER,
-        SMOOTH_STONE,
-        RAW_COPPER_BLOCK,
-        RAW_IRON_BLOCK,
-        RAW_GOLD_BLOCK,
-        RESIN_BLOCK,
-    ],
-    [
-        RESIN_BRICKS,
-        CHISELED_RESIN_BRICKS,
-        CHISELED_BOOKSHELF,
-        HAY_BLOCK,
-        DRIED_KELP_BLOCK,
-        VERDANT_FROGLIGHT,
-        PEARLESCENT_FROGLIGHT,
-        EMPTY_SLOT,
-        EMPTY_SLOT,
-    ],
-    [
-        WHITE_GLAZED_TERRACOTTA,
-        ORANGE_GLAZED_TERRACOTTA,
-        MAGENTA_GLAZED_TERRACOTTA,
-        LIGHT_BLUE_GLAZED_TERRACOTTA,
-        YELLOW_GLAZED_TERRACOTTA,
-        LIME_GLAZED_TERRACOTTA,
-        PINK_GLAZED_TERRACOTTA,
-        GRAY_GLAZED_TERRACOTTA,
-        EMPTY_SLOT,
-    ],
-    [
-        LIGHT_GRAY_GLAZED_TERRACOTTA,
-        CYAN_GLAZED_TERRACOTTA,
-        PURPLE_GLAZED_TERRACOTTA,
-        BLUE_GLAZED_TERRACOTTA,
-        BROWN_GLAZED_TERRACOTTA,
-        GREEN_GLAZED_TERRACOTTA,
-        RED_GLAZED_TERRACOTTA,
-        BLACK_GLAZED_TERRACOTTA,
-        EMPTY_SLOT,
-    ],
-];
-
-pub const PAGE_NAMES: [&str; PALETTE_PAGES] = [
-    "地表",
-    "植被",
-    "矿石",
-    "晶体",
-    "建筑",
-    "装饰",
-    "林木",
-    "花草",
-    "羊毛",
-    "羊毛",
-    "染色玻璃",
-    "染色玻璃",
-    "山石",
-    "深岩",
-    "海晶与石英",
-    "铜艺与晶簇",
-    "木作",
-    "泥砖与异界",
-    "混凝土",
-    "混凝土",
-    "陶瓦",
-    "陶瓦",
-    "凝灰与砂岩",
-    "雕刻砌石",
-    "去皮木与竹",
-    "下界木石",
-    "铜艺与矿料",
-    "树脂与灯材",
-    "带釉陶瓦",
-    "带釉陶瓦",
-];
 
 /// Creative-inventory categories matching vanilla Minecraft's block tabs.
 /// Blocks may appear in more than one tab just like the vanilla creative
 /// inventory (logs, sandstone, snow, glowstone and sea lantern).
-pub const INVENTORY_TAB_COUNT: usize = 4;
-pub const INVENTORY_TAB_NAMES: [&str; INVENTORY_TAB_COUNT] =
-    ["建筑方块", "彩色方块", "自然方块", "功能方块"];
+pub const INVENTORY_TAB_COUNT: usize = 6;
+pub const INVENTORY_TAB_NAMES: [&str; INVENTORY_TAB_COUNT] = [
+    "建筑方块",
+    "彩色方块",
+    "自然方块",
+    "功能方块",
+    "楼梯台阶",
+    "门窗围栏",
+];
 
-pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
+pub static INVENTORY_TABS: [&[BlockId]; INVENTORY_TAB_COUNT] = [
     &[
         LOG,
         SPRUCE_LOG,
@@ -919,6 +564,119 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         CHISELED_RESIN_BRICKS,
         HAY_BLOCK,
         DRIED_KELP_BLOCK,
+        NETHERITE_BLOCK,
+        BONE_BLOCK,
+        CRACKED_DEEPSLATE_BRICKS,
+        CRACKED_DEEPSLATE_TILES,
+        PALE_OAK_PLANKS,
+        STRIPPED_PALE_OAK_LOG,
+        OAK_WOOD,
+        SPRUCE_WOOD,
+        BIRCH_WOOD,
+        JUNGLE_WOOD,
+        ACACIA_WOOD,
+        DARK_OAK_WOOD,
+        MANGROVE_WOOD,
+        CHERRY_WOOD,
+        PALE_OAK_WOOD,
+        POPLAR_WOOD,
+        STRIPPED_OAK_WOOD,
+        STRIPPED_SPRUCE_WOOD,
+        STRIPPED_BIRCH_WOOD,
+        STRIPPED_JUNGLE_WOOD,
+        STRIPPED_ACACIA_WOOD,
+        STRIPPED_DARK_OAK_WOOD,
+        STRIPPED_MANGROVE_WOOD,
+        STRIPPED_CHERRY_WOOD,
+        STRIPPED_PALE_OAK_WOOD,
+        STRIPPED_POPLAR_WOOD,
+        CRIMSON_HYPHAE,
+        WARPED_HYPHAE,
+        STRIPPED_CRIMSON_HYPHAE,
+        STRIPPED_WARPED_HYPHAE,
+        STRIPPED_BAMBOO_BLOCK,
+        STRIPPED_POPLAR_LOG,
+        POPLAR_PLANKS,
+        REINFORCED_DEEPSLATE,
+        POLISHED_CINNABAR,
+        CINNABAR_BRICKS,
+        CHISELED_CINNABAR,
+        POLISHED_SULFUR,
+        SULFUR_BRICKS,
+        CHISELED_SULFUR,
+        CALCITE_PILLAR,
+        POLISHED_CALCITE,
+        POLISHED_CALCITE_BRICKS,
+        SNOW_BRICKS,
+        PACKED_ICE_BRICKS,
+        CHISELED_PACKED_ICE,
+        CHISELED_SOULSHALE,
+        OAK_LOG_X,
+        OAK_LOG_Z,
+        SPRUCE_LOG_X,
+        SPRUCE_LOG_Z,
+        BIRCH_LOG_X,
+        BIRCH_LOG_Z,
+        JUNGLE_LOG_X,
+        JUNGLE_LOG_Z,
+        ACACIA_LOG_X,
+        ACACIA_LOG_Z,
+        DARK_OAK_LOG_X,
+        DARK_OAK_LOG_Z,
+        MANGROVE_LOG_X,
+        MANGROVE_LOG_Z,
+        CHERRY_LOG_X,
+        CHERRY_LOG_Z,
+        PALE_OAK_LOG_X,
+        PALE_OAK_LOG_Z,
+        POPLAR_LOG_X,
+        POPLAR_LOG_Z,
+        CRIMSON_STEM_X,
+        CRIMSON_STEM_Z,
+        WARPED_STEM_X,
+        WARPED_STEM_Z,
+        STRIPPED_OAK_LOG_X,
+        STRIPPED_OAK_LOG_Z,
+        STRIPPED_SPRUCE_LOG_X,
+        STRIPPED_SPRUCE_LOG_Z,
+        STRIPPED_BIRCH_LOG_X,
+        STRIPPED_BIRCH_LOG_Z,
+        STRIPPED_JUNGLE_LOG_X,
+        STRIPPED_JUNGLE_LOG_Z,
+        STRIPPED_ACACIA_LOG_X,
+        STRIPPED_ACACIA_LOG_Z,
+        STRIPPED_DARK_OAK_LOG_X,
+        STRIPPED_DARK_OAK_LOG_Z,
+        STRIPPED_MANGROVE_LOG_X,
+        STRIPPED_MANGROVE_LOG_Z,
+        STRIPPED_CHERRY_LOG_X,
+        STRIPPED_CHERRY_LOG_Z,
+        STRIPPED_PALE_OAK_LOG_X,
+        STRIPPED_PALE_OAK_LOG_Z,
+        STRIPPED_POPLAR_LOG_X,
+        STRIPPED_POPLAR_LOG_Z,
+        STRIPPED_CRIMSON_STEM_X,
+        STRIPPED_CRIMSON_STEM_Z,
+        STRIPPED_WARPED_STEM_X,
+        STRIPPED_WARPED_STEM_Z,
+        BAMBOO_BLOCK_X,
+        BAMBOO_BLOCK_Z,
+        STRIPPED_BAMBOO_BLOCK_X,
+        STRIPPED_BAMBOO_BLOCK_Z,
+        QUARTZ_PILLAR_X,
+        QUARTZ_PILLAR_Z,
+        PURPUR_PILLAR_X,
+        PURPUR_PILLAR_Z,
+        CALCITE_PILLAR_X,
+        CALCITE_PILLAR_Z,
+        BONE_BLOCK_X,
+        BONE_BLOCK_Z,
+        BASALT_X,
+        BASALT_Z,
+        POLISHED_BASALT_X,
+        POLISHED_BASALT_Z,
+        HAY_BLOCK_X,
+        HAY_BLOCK_Z,
     ],
     &[
         WHITE_WOOL,
@@ -1003,6 +761,38 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         GREEN_GLAZED_TERRACOTTA,
         RED_GLAZED_TERRACOTTA,
         BLACK_GLAZED_TERRACOTTA,
+        WHITE_CONCRETE_POWDER,
+        ORANGE_CONCRETE_POWDER,
+        MAGENTA_CONCRETE_POWDER,
+        LIGHT_BLUE_CONCRETE_POWDER,
+        YELLOW_CONCRETE_POWDER,
+        LIME_CONCRETE_POWDER,
+        PINK_CONCRETE_POWDER,
+        GRAY_CONCRETE_POWDER,
+        LIGHT_GRAY_CONCRETE_POWDER,
+        CYAN_CONCRETE_POWDER,
+        PURPLE_CONCRETE_POWDER,
+        BLUE_CONCRETE_POWDER,
+        BROWN_CONCRETE_POWDER,
+        GREEN_CONCRETE_POWDER,
+        RED_CONCRETE_POWDER,
+        BLACK_CONCRETE_POWDER,
+        WHITE_SHULKER_BOX,
+        ORANGE_SHULKER_BOX,
+        MAGENTA_SHULKER_BOX,
+        LIGHT_BLUE_SHULKER_BOX,
+        YELLOW_SHULKER_BOX,
+        LIME_SHULKER_BOX,
+        PINK_SHULKER_BOX,
+        GRAY_SHULKER_BOX,
+        LIGHT_GRAY_SHULKER_BOX,
+        CYAN_SHULKER_BOX,
+        PURPLE_SHULKER_BOX,
+        BLUE_SHULKER_BOX,
+        BROWN_SHULKER_BOX,
+        GREEN_SHULKER_BOX,
+        RED_SHULKER_BOX,
+        BLACK_SHULKER_BOX,
     ],
     &[
         GRASS,
@@ -1070,6 +860,68 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         RAW_COPPER_BLOCK,
         RAW_IRON_BLOCK,
         RAW_GOLD_BLOCK,
+        COPPER_ORE,
+        REDSTONE_ORE,
+        DEEPSLATE_COAL_ORE,
+        DEEPSLATE_IRON_ORE,
+        DEEPSLATE_COPPER_ORE,
+        DEEPSLATE_GOLD_ORE,
+        DEEPSLATE_REDSTONE_ORE,
+        DEEPSLATE_EMERALD_ORE,
+        DEEPSLATE_LAPIS_ORE,
+        DEEPSLATE_DIAMOND_ORE,
+        NETHER_GOLD_ORE,
+        NETHER_QUARTZ_ORE,
+        ANCIENT_DEBRIS,
+        TUBE_CORAL_BLOCK,
+        BRAIN_CORAL_BLOCK,
+        BUBBLE_CORAL_BLOCK,
+        FIRE_CORAL_BLOCK,
+        HORN_CORAL_BLOCK,
+        DEAD_TUBE_CORAL_BLOCK,
+        DEAD_BRAIN_CORAL_BLOCK,
+        DEAD_BUBBLE_CORAL_BLOCK,
+        DEAD_FIRE_CORAL_BLOCK,
+        DEAD_HORN_CORAL_BLOCK,
+        SPONGE,
+        WET_SPONGE,
+        BLUE_ICE,
+        MELON,
+        HONEYCOMB_BLOCK,
+        DRIPSTONE_BLOCK,
+        SOUL_SAND,
+        SOUL_SOIL,
+        PALE_OAK_LOG,
+        POPLAR_LOG,
+        COARSE_DIRT,
+        ROOTED_DIRT,
+        MYCELIUM,
+        MUDDY_MANGROVE_ROOTS,
+        PALE_MOSS_BLOCK,
+        BUDDING_AMETHYST,
+        BROWN_MUSHROOM_BLOCK,
+        RED_MUSHROOM_BLOCK,
+        MUSHROOM_STEM,
+        BEE_NEST,
+        CRIMSON_NYLIUM,
+        WARPED_NYLIUM,
+        NETHER_WART_BLOCK,
+        WARPED_WART_BLOCK,
+        SCULK,
+        SCULK_CATALYST,
+        SUSPICIOUS_SAND,
+        SUSPICIOUS_GRAVEL,
+        CARVED_PUMPKIN,
+        CREAKING_HEART,
+        CINNABAR,
+        SULFUR,
+        POTENT_SULFUR,
+        FULL_BEE_NEST,
+        BLOOMING_SCULK_CATALYST,
+        AWAKE_CREAKING_HEART,
+        SNOWY_GRASS_BLOCK,
+        SNOWY_PODZOL,
+        SNOWY_MYCELIUM,
     ],
     &[
         CRAFTING_TABLE,
@@ -1082,62 +934,104 @@ pub static INVENTORY_TABS: [&[u8]; INVENTORY_TAB_COUNT] = [
         CHISELED_BOOKSHELF,
         VERDANT_FROGLIGHT,
         PEARLESCENT_FROGLIGHT,
+        REDSTONE_BLOCK,
+        TARGET,
+        BARREL,
+        BEEHIVE,
+        NOTE_BLOCK,
+        JUKEBOX,
+        LODESTONE,
+        REDSTONE_LAMP,
+        JACK_O_LANTERN,
+        COPPER_BULB,
+        EXPOSED_COPPER_BULB,
+        WEATHERED_COPPER_BULB,
+        OXIDIZED_COPPER_BULB,
+        SHULKER_BOX,
+        CARTOGRAPHY_TABLE,
+        FLETCHING_TABLE,
+        SMITHING_TABLE,
+        LOOM,
+        BLAST_FURNACE,
+        SMOKER,
+        DISPENSER,
+        DROPPER,
+        PISTON,
+        STICKY_PISTON,
+        OBSERVER,
+        CRAFTER,
+        TNT,
+        RESPAWN_ANCHOR,
+        COMMAND_BLOCK,
+        CHAIN_COMMAND_BLOCK,
+        REPEATING_COMMAND_BLOCK,
+        STRUCTURE_BLOCK,
+        JIGSAW,
+        TEST_BLOCK,
+        TEST_INSTANCE_BLOCK,
+        LIT_FURNACE,
+        LIT_BLAST_FURNACE,
+        LIT_SMOKER,
+        FULL_BEEHIVE,
+        CHARGED_RESPAWN_ANCHOR,
+        FULL_CHISELED_BOOKSHELF,
+        UNLIT_REDSTONE_LAMP,
+        UNLIT_COPPER_BULB,
+        UNLIT_EXPOSED_COPPER_BULB,
+        UNLIT_WEATHERED_COPPER_BULB,
+        UNLIT_OXIDIZED_COPPER_BULB,
+        OPEN_BARREL,
     ],
+    &shapes::STEPS,
+    &shapes::OPENINGS,
 ];
 
 #[inline]
-pub fn inventory_tab_items(tab: usize) -> &'static [u8] {
+pub fn inventory_tab_items(tab: usize) -> &'static [BlockId] {
     INVENTORY_TABS.get(tab).copied().unwrap_or(&[])
 }
 
 #[inline]
-pub fn inventory_tab_for_block(block: u8) -> usize {
+pub fn inventory_tab_for_block(block: BlockId) -> usize {
     INVENTORY_TABS
         .iter()
-        .position(|items| items.contains(&block))
+        .position(|items| items.contains(&canonical(block)))
         .unwrap_or(0)
 }
 
 #[inline]
-pub fn def(id: u8) -> &'static BlockDef {
-    DEFS.get(id as usize).unwrap_or(&DEFS[0])
+pub fn def(id: BlockId) -> &'static BlockDef {
+    DEFS.get(canonical(id) as usize).unwrap_or(&DEFS[0])
 }
 
 #[inline]
-pub fn is_solid(id: u8) -> bool {
-    id < BLOCK_COUNT && id != AIR && id != WATER && !is_environment_plant(id)
+pub fn is_solid(id: BlockId) -> bool {
+    def(id).solid
 }
 
 #[inline]
-pub fn blocks_light(id: u8) -> bool {
-    id < BLOCK_COUNT
-        && !is_environment_plant(id)
-        && !matches!(id, AIR | WATER | ICE)
-        && !is_glass(id)
+pub fn blocks_light(id: BlockId) -> bool {
+    def(id).blocks_light
 }
 
 #[inline]
-pub fn emissive(id: u8) -> f32 {
+pub fn emissive(id: BlockId) -> f32 {
     def(id).emissive
 }
 
 #[inline]
-pub fn is_targetable(id: u8) -> bool {
+pub fn is_targetable(id: BlockId) -> bool {
     is_valid_id(id) && id != AIR && id != WATER
 }
 
 #[inline]
-pub fn is_valid_id(id: u8) -> bool {
-    id < BLOCK_COUNT
+pub const fn is_valid_id(id: BlockId) -> bool {
+    canonical(id) < BLOCK_COUNT && state(id) <= shape(id).state_mask()
 }
 
 #[inline]
-pub fn palette_block(page: usize, slot: usize) -> Option<u8> {
-    HOTBARS
-        .get(page)?
-        .get(slot)
-        .copied()
-        .filter(|&id| id != EMPTY_SLOT)
+pub const fn is_selectable(id: BlockId) -> bool {
+    id <= LAST_BLOCK_ID && !matches!(id, AIR | WATER | BEDROCK)
 }
 
 #[cfg(test)]
@@ -1174,76 +1068,57 @@ mod tests {
         assert!(!is_glass(ORANGE_WOOL));
         assert!(blocks_light(GLOWSTONE));
         assert!(emissive(GLOWSTONE) > 0.5);
-        let mut seen = std::collections::HashSet::new();
-        let mut slots = 0usize;
-        for page in HOTBARS {
-            for id in page {
-                if id == EMPTY_SLOT {
-                    continue;
-                }
-                slots += 1;
-                assert!(is_targetable(id));
-                assert!(seen.insert(id), "duplicate palette block {id}");
-            }
+        assert_eq!(INVENTORY_TAB_COUNT, 6);
+        assert!(!is_selectable(EMPTY_SLOT));
+        assert!(!is_selectable(BLOCK_COUNT));
+        for id in 255..SHAPE_START {
+            assert!(is_solid(id));
+            assert_eq!(LIGHT_CLASSES[id as usize], LIGHT_OPAQUE);
         }
-        assert_eq!(slots, seen.len());
-        assert_eq!(seen.len(), BLOCK_COUNT as usize - 3);
-        assert_eq!(PALETTE_PAGES, 30);
-        for block in [
-            JUNGLE_LOG,
-            JUNGLE_LEAVES,
-            ACACIA_LOG,
-            ACACIA_LEAVES,
-            DARK_OAK_LOG,
-            DARK_OAK_LEAVES,
-            SHORT_GRASS,
-            FERN,
-            POPPY,
-            DANDELION,
-            CORNFLOWER,
-            OXEYE_DAISY,
-            RED_MUSHROOM,
-            BROWN_MUSHROOM,
-            DEAD_BUSH,
-        ] {
-            assert!(
-                seen.contains(&block),
-                "new block {block} should be in palette"
-            );
-        }
-        assert_eq!(palette_block(11, 7), None);
-        assert_eq!(palette_block(9, 3), Some(BLACK_WOOL));
-        assert_eq!(palette_block(10, 0), Some(WHITE_STAINED_GLASS));
-        assert_eq!(palette_block(11, 6), Some(BLACK_STAINED_GLASS));
-        assert_eq!(palette_block(6, 0), Some(JUNGLE_LOG));
-
-        assert_eq!(INVENTORY_TAB_COUNT, 4);
-        assert_eq!(INVENTORY_TABS[0].len(), 108);
-        assert_eq!(INVENTORY_TABS[1].len(), 82);
-        assert_eq!(INVENTORY_TABS[2].len(), 65);
-        assert_eq!(INVENTORY_TABS[3].len(), 10);
         assert_eq!(
             INVENTORY_TAB_NAMES,
-            ["建筑方块", "彩色方块", "自然方块", "功能方块"]
+            [
+                "建筑方块",
+                "彩色方块",
+                "自然方块",
+                "功能方块",
+                "楼梯台阶",
+                "门窗围栏"
+            ]
         );
         let mut tab_seen = std::collections::HashSet::new();
         for items in INVENTORY_TABS {
             let mut unique = std::collections::HashSet::new();
             for &id in items {
-                assert!(is_valid_id(id) && id != AIR && id != WATER);
-                assert!(
-                    seen.contains(&id),
-                    "tab item {id} is not in the hotbar palette"
-                );
+                assert!(is_selectable(id));
                 assert!(unique.insert(id), "duplicate block {id} within one tab");
                 tab_seen.insert(id);
             }
         }
         assert_eq!(
             tab_seen.len(),
-            seen.len(),
+            BLOCK_COUNT as usize - 3,
             "every material belongs to a MC tab"
         );
+        assert_eq!(
+            INVENTORY_TABS.map(|tab| tab.len()),
+            [221, 114, 127, 57, 135, 122]
+        );
+        for id in SHAPE_START..BLOCK_COUNT {
+            let tab = if matches!(shape(id), Shape::Stairs | Shape::Slab) {
+                4
+            } else {
+                5
+            };
+            assert_eq!(inventory_tab_for_block(id), tab);
+            assert_eq!(
+                INVENTORY_TABS
+                    .iter()
+                    .filter(|items| items.contains(&id))
+                    .count(),
+                1
+            );
+        }
         assert_eq!(inventory_tab_for_block(GRASS), 2);
         assert_eq!(inventory_tab_for_block(LOG), 0);
         assert_eq!(inventory_tab_for_block(WHITE_WOOL), 1);
@@ -1258,8 +1133,63 @@ mod tests {
     }
 
     #[test]
+    fn only_legal_placed_states_are_accepted_and_hotbars_are_canonical() {
+        for raw in 0..=BlockId::MAX {
+            let id = canonical(raw);
+            let max = match shape(raw) {
+                Shape::Cube | Shape::Fence | Shape::Wall => 0,
+                Shape::Slab | Shape::Pane => 1,
+                Shape::Stairs | Shape::Gate => 7,
+                Shape::Trapdoor => 15,
+                Shape::Door => 31,
+            };
+            assert_eq!(is_valid_id(raw), id < BLOCK_COUNT && state(raw) <= max);
+            if !is_valid_id(raw) {
+                assert!(!is_selectable(raw));
+                continue;
+            }
+            assert_eq!(with_state(id, state(raw)), raw);
+            assert_eq!(with_state(raw, 0), id);
+            assert_eq!(def(raw).id, id);
+            assert_eq!(shape(base_material(raw)), Shape::Cube);
+            if raw != id {
+                assert!(!is_selectable(raw));
+            }
+            if id >= SHAPE_START {
+                assert!(is_solid(raw) && is_targetable(raw));
+                assert_eq!(LIGHT_CLASSES[id as usize], LIGHT_TRANSPARENT);
+                assert!(!blocks_light(raw));
+                assert_eq!(base_material(raw), base_material(id));
+            }
+        }
+        assert!(is_glass(with_state(GLASS_PANE, 1)));
+        assert!(is_stained_glass(with_state(ORANGE_STAINED_GLASS_PANE, 1)));
+        assert!(!is_glass(with_state(IRON_BARS, 1)));
+        assert_eq!(with_state(OAK_DOOR, 0xff), with_state(OAK_DOOR, 31));
+    }
+
+    #[test]
+    fn horizontal_pillars_preserve_manual_orientation() {
+        let mut count = 0;
+        for id in 0..BLOCK_COUNT {
+            assert_eq!(orient_for_placement(id, 1), id);
+            assert_eq!(orient_for_placement(id, 255), id);
+            if let Some((upright, axis)) = beam(id) {
+                count += 1;
+                assert!(matches!(axis, 0 | 2));
+                assert!(beam(upright).is_none());
+                assert_eq!(orient_for_placement(upright, axis), id);
+                assert_eq!(orient_for_placement(id, 0), id);
+                assert_eq!(orient_for_placement(id, 2), id);
+            }
+        }
+        assert_eq!(count, 66);
+        assert_eq!(orient_for_placement(STONE, 2), STONE);
+    }
+
+    #[test]
     fn light_classes_match_block_rules() {
-        for id in 0..=255u8 {
+        for id in 0..BLOCK_COUNT {
             let class = LIGHT_CLASSES[id as usize];
             let expected = if matches!(
                 id,

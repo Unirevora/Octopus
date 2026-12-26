@@ -5,21 +5,19 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::world::{self, SaveMeta, WORLD_X, WORLD_Y, WORLD_Z};
-
-pub const BLOCK_COUNT: usize = WORLD_X * WORLD_Y * WORLD_Z;
+use crate::block::BlockId;
+use crate::world::{self, SaveMeta, SaveSections, WorldSnapshot};
 
 /// Data handed to the background save thread.
 ///
-/// `Full` carries an owned block buffer for the first save (or after the edit
+/// `Full` carries a shared read-only block buffer for the first save (or after the edit
 /// log overflows). `Delta` only carries edits since the last successful save;
-/// the worker keeps the last encoded payload and reconstructs the block buffer
-/// off the main thread.
+/// the worker only recompresses affected sections of its last successful image.
 pub enum SaveData {
-    Full(Vec<u8>),
+    Full(WorldSnapshot),
     Delta {
         base_revision: u64,
-        overrides: Vec<(u32, u8)>,
+        overrides: Vec<(u32, BlockId)>,
     },
 }
 
@@ -40,8 +38,8 @@ pub struct SaveOutcome {
 
 struct SavedBase {
     revision: u64,
-    encoding: u8,
-    payload: Vec<u8>,
+    seed: u64,
+    sections: SaveSections,
 }
 
 pub struct SaveService {
@@ -105,7 +103,7 @@ fn worker_main(jobs: Receiver<SaveJob>, outcomes: Sender<SaveOutcome>) {
         let started = Instant::now();
         let revision = job.revision;
         let delta = matches!(job.data, SaveData::Delta { .. });
-        let result = catch_unwind(AssertUnwindSafe(|| execute_job(&mut base, &job)))
+        let result = catch_unwind(AssertUnwindSafe(|| execute_job(&mut base, job)))
             .unwrap_or_else(|_| Err(io::Error::other("存档线程内部错误")));
         let outcome = SaveOutcome {
             revision,
@@ -123,14 +121,9 @@ fn invalid_input(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-fn execute_job(base: &mut Option<SavedBase>, job: &SaveJob) -> io::Result<()> {
-    let (encoding, payload) = match &job.data {
-        SaveData::Full(blocks) => {
-            if blocks.len() != BLOCK_COUNT {
-                return Err(invalid_input("完整存档快照尺寸不正确"));
-            }
-            world::encode_save_blocks(blocks)
-        }
+fn execute_job(base: &mut Option<SavedBase>, job: SaveJob) -> io::Result<()> {
+    let sections = match job.data {
+        SaveData::Full(snapshot) => SaveSections::from_snapshot(&snapshot)?,
         SaveData::Delta {
             base_revision,
             overrides,
@@ -138,38 +131,22 @@ fn execute_job(base: &mut Option<SavedBase>, job: &SaveJob) -> io::Result<()> {
             let current = base
                 .as_ref()
                 .ok_or_else(|| invalid_input("缺少增量存档基准"))?;
-            if current.revision != *base_revision {
+            if current.seed != job.seed || current.revision != base_revision {
                 return Err(invalid_input("增量存档基准版本不匹配"));
             }
-            if overrides.is_empty() && job.revision == *base_revision {
-                // Only player/time metadata changed. Reuse the compressed world.
-                let data = world::build_save_file(
-                    job.seed,
-                    BLOCK_COUNT,
-                    current.encoding,
-                    &current.payload,
-                    &job.meta,
-                );
+            if overrides.is_empty() && job.revision == base_revision {
+                let data = world::build_save_file(job.seed, &current.sections, &job.meta);
                 return world::write_save_file_atomic(&job.path, &data);
             }
-            let mut blocks =
-                world::decode_save_blocks(current.encoding, &current.payload, BLOCK_COUNT)?;
-            for &(cell, id) in overrides {
-                let index = cell as usize;
-                if index >= blocks.len() {
-                    return Err(invalid_input("增量存档方块索引越界"));
-                }
-                blocks[index] = id;
-            }
-            world::encode_save_blocks(&blocks)
+            current.sections.patched(&overrides)?
         }
     };
-    let data = world::build_save_file(job.seed, BLOCK_COUNT, encoding, &payload, &job.meta);
+    let data = world::build_save_file(job.seed, &sections, &job.meta);
     world::write_save_file_atomic(&job.path, &data)?;
     *base = Some(SavedBase {
+        seed: job.seed,
         revision: job.revision,
-        encoding,
-        payload,
+        sections,
     });
     Ok(())
 }
@@ -196,7 +173,8 @@ mod tests {
         let save_path = dir.join("world.octo");
         let mut world = world::World::generate(100);
         let service = SaveService::spawn().unwrap();
-        let meta = SaveMeta::default();
+        let mut meta = SaveMeta::default();
+        meta.hotbar[3] = Some(crate::block::LAST_BLOCK_ID);
 
         service
             .submit(SaveJob {
@@ -204,7 +182,7 @@ mod tests {
                 seed: world.seed,
                 revision: world.revision(),
                 meta: meta.clone(),
-                data: SaveData::Full(world.blocks_raw().to_vec()),
+                data: SaveData::Full(world.snapshot()),
             })
             .unwrap();
         let first = service.recv().unwrap();
@@ -212,7 +190,9 @@ mod tests {
         first.result.unwrap();
         let base_revision = first.revision;
 
+        let original = world.get(80, 50, 80);
         assert!(world.set(80, 50, 80, BRICK));
+        assert!(world.set(81, 50, 80, crate::block::LAST_BLOCK_ID));
         let revision = world.revision();
         let overrides = world.edits_since(base_revision).unwrap().to_vec();
         assert!(!overrides.is_empty());
@@ -234,10 +214,7 @@ mod tests {
         let rejected = service.recv().unwrap();
         assert!(rejected.delta);
         assert!(rejected.result.is_err());
-        assert_eq!(
-            load_world(&save_path).unwrap().0.get(80, 50, 80),
-            crate::block::AIR
-        );
+        assert_eq!(load_world(&save_path).unwrap().0.get(80, 50, 80), original);
 
         // The matching delta succeeds and updates both disk and base.
         service
@@ -261,6 +238,8 @@ mod tests {
         assert_eq!(loaded.seed, 100);
         assert_eq!(loaded.get(80, 50, 80), BRICK);
         assert_eq!(loaded_meta.hour, meta.hour);
+        assert_eq!(loaded_meta.hotbar, meta.hotbar);
+        assert_eq!(loaded.get(81, 50, 80), crate::block::LAST_BLOCK_ID);
 
         drop(service);
         let _ = std::fs::remove_dir_all(&dir);
@@ -282,7 +261,7 @@ mod tests {
                 seed: world.seed,
                 revision: world.revision(),
                 meta: meta.clone(),
-                data: SaveData::Full(world.blocks_raw().to_vec()),
+                data: SaveData::Full(world.snapshot()),
             })
             .unwrap();
         let first = service.recv().unwrap();

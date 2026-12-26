@@ -10,8 +10,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 pub const DEFAULT_RAY_MAX_DIST: f32 = DEFAULT_VIEW_DISTANCE;
-#[allow(dead_code)]
-pub const RAY_MAX_DIST: f32 = DEFAULT_RAY_MAX_DIST;
 const DEFAULT_REFLECT_MAX_DIST: f32 = 82.0;
 const REFLECT_DISTANCE_RATIO: f32 = DEFAULT_REFLECT_MAX_DIST / DEFAULT_RAY_MAX_DIST;
 const CLOUD_Y: f32 = 86.0;
@@ -129,12 +127,6 @@ pub struct CameraBasis {
 }
 
 impl CameraBasis {
-    #[allow(dead_code)]
-    #[inline]
-    pub fn ray(&self, px: usize, py: usize) -> Vec3 {
-        self.sample_ray(px, py, (0.0, 0.0))
-    }
-
     fn sample_ray(&self, px: usize, py: usize, offset: (f32, f32)) -> Vec3 {
         let sx =
             (2.0 * (px as f32 + 0.5 + offset.0) / self.width.max(1) as f32 - 1.0) * self.tan_half_x;

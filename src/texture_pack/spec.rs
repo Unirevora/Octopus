@@ -99,7 +99,110 @@ macro_rules! column {
     };
 }
 
-pub(super) fn block_spec(block: u8) -> FaceSpec {
+macro_rules! door {
+    ($name:literal) => {
+        layered(
+            &[concat!($name, "_top")],
+            &[concat!($name, "_bottom")],
+            &[concat!($name, "_bottom")],
+        )
+    };
+}
+
+macro_rules! pane {
+    ($name:literal) => {
+        layered(
+            &[concat!($name, "_pane_top"), $name],
+            &[concat!($name, "_pane_top"), $name],
+            &[$name],
+        )
+    };
+}
+
+fn shape_spec(id: BlockId) -> FaceSpec {
+    match canonical(id) {
+        OAK_DOOR => door!("oak_door"),
+        OAK_TRAPDOOR => simple(&["oak_trapdoor"]),
+        SPRUCE_DOOR => door!("spruce_door"),
+        SPRUCE_TRAPDOOR => simple(&["spruce_trapdoor"]),
+        BIRCH_DOOR => door!("birch_door"),
+        BIRCH_TRAPDOOR => simple(&["birch_trapdoor"]),
+        JUNGLE_DOOR => door!("jungle_door"),
+        JUNGLE_TRAPDOOR => simple(&["jungle_trapdoor"]),
+        ACACIA_DOOR => door!("acacia_door"),
+        ACACIA_TRAPDOOR => simple(&["acacia_trapdoor"]),
+        DARK_OAK_DOOR => door!("dark_oak_door"),
+        DARK_OAK_TRAPDOOR => simple(&["dark_oak_trapdoor"]),
+        MANGROVE_DOOR => door!("mangrove_door"),
+        MANGROVE_TRAPDOOR => simple(&["mangrove_trapdoor"]),
+        CHERRY_DOOR => door!("cherry_door"),
+        CHERRY_TRAPDOOR => simple(&["cherry_trapdoor"]),
+        PALE_OAK_DOOR => door!("pale_oak_door"),
+        PALE_OAK_TRAPDOOR => simple(&["pale_oak_trapdoor"]),
+        POPLAR_DOOR => door!("poplar_door"),
+        POPLAR_TRAPDOOR => simple(&["poplar_trapdoor"]),
+        BAMBOO_DOOR => door!("bamboo_door"),
+        BAMBOO_TRAPDOOR => simple(&["bamboo_trapdoor"]),
+        CRIMSON_DOOR => door!("crimson_door"),
+        CRIMSON_TRAPDOOR => simple(&["crimson_trapdoor"]),
+        WARPED_DOOR => door!("warped_door"),
+        WARPED_TRAPDOOR => simple(&["warped_trapdoor"]),
+        IRON_DOOR => door!("iron_door"),
+        IRON_TRAPDOOR => simple(&["iron_trapdoor"]),
+        COPPER_DOOR => door!("copper_door"),
+        COPPER_TRAPDOOR => simple(&["copper_trapdoor"]),
+        EXPOSED_COPPER_DOOR => door!("exposed_copper_door"),
+        EXPOSED_COPPER_TRAPDOOR => simple(&["exposed_copper_trapdoor"]),
+        WEATHERED_COPPER_DOOR => door!("weathered_copper_door"),
+        WEATHERED_COPPER_TRAPDOOR => simple(&["weathered_copper_trapdoor"]),
+        OXIDIZED_COPPER_DOOR => door!("oxidized_copper_door"),
+        OXIDIZED_COPPER_TRAPDOOR => simple(&["oxidized_copper_trapdoor"]),
+        GLASS_PANE => pane!("glass"),
+        WHITE_STAINED_GLASS_PANE => pane!("white_stained_glass"),
+        ORANGE_STAINED_GLASS_PANE => pane!("orange_stained_glass"),
+        MAGENTA_STAINED_GLASS_PANE => pane!("magenta_stained_glass"),
+        LIGHT_BLUE_STAINED_GLASS_PANE => pane!("light_blue_stained_glass"),
+        YELLOW_STAINED_GLASS_PANE => pane!("yellow_stained_glass"),
+        LIME_STAINED_GLASS_PANE => pane!("lime_stained_glass"),
+        PINK_STAINED_GLASS_PANE => pane!("pink_stained_glass"),
+        GRAY_STAINED_GLASS_PANE => pane!("gray_stained_glass"),
+        LIGHT_GRAY_STAINED_GLASS_PANE => pane!("light_gray_stained_glass"),
+        CYAN_STAINED_GLASS_PANE => pane!("cyan_stained_glass"),
+        PURPLE_STAINED_GLASS_PANE => pane!("purple_stained_glass"),
+        BLUE_STAINED_GLASS_PANE => pane!("blue_stained_glass"),
+        BROWN_STAINED_GLASS_PANE => pane!("brown_stained_glass"),
+        GREEN_STAINED_GLASS_PANE => pane!("green_stained_glass"),
+        RED_STAINED_GLASS_PANE => pane!("red_stained_glass"),
+        BLACK_STAINED_GLASS_PANE => pane!("black_stained_glass"),
+        IRON_BARS => simple(&["iron_bars"]),
+        COPPER_BARS => simple(&["copper_bars"]),
+        EXPOSED_COPPER_BARS => simple(&["exposed_copper_bars"]),
+        WEATHERED_COPPER_BARS => simple(&["weathered_copper_bars"]),
+        OXIDIZED_COPPER_BARS => simple(&["oxidized_copper_bars"]),
+        _ => block_spec(base_material(id)),
+    }
+}
+
+pub(super) fn block_spec(block: BlockId) -> FaceSpec {
+    if shape(block) != Shape::Cube {
+        return shape_spec(block);
+    }
+    if let Some((source, axis)) = beam(block) {
+        // Vertical columns carry end grain on ±Y. Horizontal beams reuse the
+        // same two textures on ±X or ±Z, rotating side UVs during pack binding.
+        let upright = block_spec(source);
+        let mut spec = simple(upright.side);
+        if axis == 0 {
+            spec.side = upright.top;
+            spec.west = upright.bottom;
+            spec.front = upright.side;
+            spec.north = upright.side;
+        } else {
+            spec.front = upright.top;
+            spec.north = upright.bottom;
+        }
+        return spec;
+    }
     let none = simple(NO_NAMES);
     match block {
         GRASS => layered(
@@ -271,7 +374,7 @@ pub(super) fn block_spec(block: u8) -> FaceSpec {
         QUARTZ_PILLAR => layered(
             &["quartz_pillar_top"],
             &["quartz_pillar_top"],
-            &["quartz_pillar"],
+            &["quartz_pillar_side", "quartz_pillar"],
         ),
         SMOOTH_QUARTZ => simple(&["quartz_block_bottom", "smooth_quartz"]),
         OCHRE_FROGLIGHT => layered(
@@ -300,7 +403,11 @@ pub(super) fn block_spec(block: u8) -> FaceSpec {
         CHISELED_QUARTZ_BLOCK => column!("chiseled_quartz_block"),
         CHISELED_TUFF => column!("chiseled_tuff"),
         CHISELED_TUFF_BRICKS => column!("chiseled_tuff_bricks"),
-        PURPUR_PILLAR => column!("purpur_pillar"),
+        PURPUR_PILLAR => layered(
+            &["purpur_pillar_top"],
+            &["purpur_pillar_top"],
+            &["purpur_pillar_side", "purpur_pillar"],
+        ),
         STRIPPED_OAK_LOG => column!("stripped_oak_log"),
         STRIPPED_SPRUCE_LOG => column!("stripped_spruce_log"),
         STRIPPED_BIRCH_LOG => column!("stripped_birch_log"),
@@ -337,6 +444,264 @@ pub(super) fn block_spec(block: u8) -> FaceSpec {
             &["pearlescent_froglight_top"],
             &["pearlescent_froglight_side"],
         ),
+        ANCIENT_DEBRIS => layered(
+            &["ancient_debris_top"],
+            &["ancient_debris_top"],
+            &["ancient_debris_side"],
+        ),
+        BONE_BLOCK => layered(
+            &["bone_block_top"],
+            &["bone_block_top"],
+            &["bone_block_side"],
+        ),
+        PALE_OAK_LOG => column!("pale_oak_log"),
+        STRIPPED_PALE_OAK_LOG => column!("stripped_pale_oak_log"),
+        MELON => layered(&["melon_top"], &["melon_top"], &["melon_side"]),
+        TARGET => layered(&["target_top"], &["target_top"], &["target_side"]),
+        BARREL => layered(&["barrel_top"], &["barrel_bottom"], &["barrel_side"]),
+        BEEHIVE => fronted(
+            &["beehive_end"],
+            &["beehive_end"],
+            &["beehive_side"],
+            &["beehive_front"],
+        ),
+        JUKEBOX => layered(&["jukebox_top"], &["jukebox_side"], &["jukebox_side"]),
+        LODESTONE => layered(&["lodestone_top"], &["lodestone_top"], &["lodestone_side"]),
+        REDSTONE_LAMP => simple(&["redstone_lamp_on", "redstone_lamp"]),
+        JACK_O_LANTERN => fronted(
+            N_PUMPKIN_TOP,
+            N_PUMPKIN_TOP,
+            &["pumpkin_side"],
+            &["jack_o_lantern"],
+        ),
+        COPPER_BULB => simple(&["copper_bulb_lit", "copper_bulb"]),
+        EXPOSED_COPPER_BULB => simple(&["exposed_copper_bulb_lit", "exposed_copper_bulb"]),
+        WEATHERED_COPPER_BULB => simple(&["weathered_copper_bulb_lit", "weathered_copper_bulb"]),
+        OXIDIZED_COPPER_BULB => simple(&["oxidized_copper_bulb_lit", "oxidized_copper_bulb"]),
+        OAK_WOOD => simple(&["oak_log"]),
+        STRIPPED_OAK_WOOD => simple(&["stripped_oak_log"]),
+        SPRUCE_WOOD => simple(&["spruce_log"]),
+        STRIPPED_SPRUCE_WOOD => simple(&["stripped_spruce_log"]),
+        BIRCH_WOOD => simple(&["birch_log"]),
+        STRIPPED_BIRCH_WOOD => simple(&["stripped_birch_log"]),
+        JUNGLE_WOOD => simple(&["jungle_log"]),
+        STRIPPED_JUNGLE_WOOD => simple(&["stripped_jungle_log"]),
+        ACACIA_WOOD => simple(&["acacia_log"]),
+        STRIPPED_ACACIA_WOOD => simple(&["stripped_acacia_log"]),
+        DARK_OAK_WOOD => simple(&["dark_oak_log"]),
+        STRIPPED_DARK_OAK_WOOD => simple(&["stripped_dark_oak_log"]),
+        MANGROVE_WOOD => simple(&["mangrove_log"]),
+        STRIPPED_MANGROVE_WOOD => simple(&["stripped_mangrove_log"]),
+        CHERRY_WOOD => simple(&["cherry_log"]),
+        STRIPPED_CHERRY_WOOD => simple(&["stripped_cherry_log"]),
+        PALE_OAK_WOOD => simple(&["pale_oak_log"]),
+        STRIPPED_PALE_OAK_WOOD => simple(&["stripped_pale_oak_log"]),
+        POPLAR_WOOD => simple(&["poplar_log"]),
+        STRIPPED_POPLAR_WOOD => simple(&["stripped_poplar_log"]),
+        CRIMSON_HYPHAE => simple(&["crimson_stem"]),
+        STRIPPED_CRIMSON_HYPHAE => simple(&["stripped_crimson_stem"]),
+        WARPED_HYPHAE => simple(&["warped_stem"]),
+        STRIPPED_WARPED_HYPHAE => simple(&["stripped_warped_stem"]),
+        STRIPPED_BAMBOO_BLOCK => column!("stripped_bamboo_block"),
+        POPLAR_LOG => column!("poplar_log"),
+        STRIPPED_POPLAR_LOG => column!("stripped_poplar_log"),
+        MYCELIUM => layered(&["mycelium_top"], N_DIRT, &["mycelium_side"]),
+        MUDDY_MANGROVE_ROOTS => layered(
+            &["muddy_mangrove_roots_top"],
+            &["muddy_mangrove_roots_top"],
+            &["muddy_mangrove_roots_side"],
+        ),
+        BEE_NEST => fronted(
+            &["bee_nest_top"],
+            &["bee_nest_bottom"],
+            &["bee_nest_side"],
+            &["bee_nest_front"],
+        ),
+        FULL_BEE_NEST => fronted(
+            &["bee_nest_top"],
+            &["bee_nest_bottom"],
+            &["bee_nest_side"],
+            &["bee_nest_front_honey"],
+        ),
+        FULL_BEEHIVE => fronted(
+            &["beehive_end"],
+            &["beehive_end"],
+            &["beehive_side"],
+            &["beehive_front_honey"],
+        ),
+        CRIMSON_NYLIUM => layered(
+            &["crimson_nylium"],
+            &["netherrack"],
+            &["crimson_nylium_side"],
+        ),
+        WARPED_NYLIUM => layered(&["warped_nylium"], &["netherrack"], &["warped_nylium_side"]),
+        SCULK_CATALYST => layered(
+            &["sculk_catalyst_top"],
+            &["sculk_catalyst_bottom"],
+            &["sculk_catalyst_side"],
+        ),
+        BLOOMING_SCULK_CATALYST => layered(
+            &["sculk_catalyst_top_bloom"],
+            &["sculk_catalyst_bottom"],
+            &["sculk_catalyst_side_bloom"],
+        ),
+        SUSPICIOUS_SAND => simple(&["suspicious_sand_0"]),
+        SUSPICIOUS_GRAVEL => simple(&["suspicious_gravel_0"]),
+        REINFORCED_DEEPSLATE => layered(
+            &["reinforced_deepslate_top"],
+            &["reinforced_deepslate_bottom"],
+            &["reinforced_deepslate_side"],
+        ),
+        CARVED_PUMPKIN => fronted(
+            N_PUMPKIN_TOP,
+            N_PUMPKIN_TOP,
+            &["pumpkin_side"],
+            &["carved_pumpkin"],
+        ),
+        CREAKING_HEART => column!("creaking_heart"),
+        AWAKE_CREAKING_HEART => layered(
+            &["creaking_heart_top_awake"],
+            &["creaking_heart_top_awake"],
+            &["creaking_heart_awake"],
+        ),
+        CALCITE_PILLAR => layered(
+            &["calcite_pillar_top"],
+            &["calcite_pillar_top"],
+            &["calcite_pillar_side"],
+        ),
+        CARTOGRAPHY_TABLE => FaceSpec {
+            west: &["cartography_table_side2"],
+            north: &["cartography_table_side3"],
+            ..layered(
+                &["cartography_table_top"],
+                &["dark_oak_planks"],
+                &["cartography_table_side1"],
+            )
+        },
+        FLETCHING_TABLE => fronted(
+            &["fletching_table_top"],
+            &["birch_planks"],
+            &["fletching_table_side"],
+            &["fletching_table_front"],
+        ),
+        SMITHING_TABLE => fronted(
+            &["smithing_table_top"],
+            &["smithing_table_bottom"],
+            &["smithing_table_side"],
+            &["smithing_table_front"],
+        ),
+        LOOM => fronted(
+            &["loom_top"],
+            &["loom_bottom"],
+            &["loom_side"],
+            &["loom_front"],
+        ),
+        BLAST_FURNACE => fronted(
+            &["blast_furnace_top"],
+            &["blast_furnace_top"],
+            &["blast_furnace_side"],
+            &["blast_furnace_front"],
+        ),
+        LIT_BLAST_FURNACE => fronted(
+            &["blast_furnace_top"],
+            &["blast_furnace_top"],
+            &["blast_furnace_side"],
+            &["blast_furnace_front_on"],
+        ),
+        SMOKER => fronted(
+            &["smoker_top"],
+            &["smoker_bottom"],
+            &["smoker_side"],
+            &["smoker_front"],
+        ),
+        LIT_SMOKER => fronted(
+            &["smoker_top"],
+            &["smoker_bottom"],
+            &["smoker_side"],
+            &["smoker_front_on"],
+        ),
+        LIT_FURNACE => fronted(
+            N_FURNACE_TOP,
+            N_FURNACE_TOP,
+            N_FURNACE_SIDE,
+            &["furnace_front_on"],
+        ),
+        DISPENSER => fronted(
+            N_FURNACE_TOP,
+            N_FURNACE_TOP,
+            N_FURNACE_SIDE,
+            &["dispenser_front"],
+        ),
+        DROPPER => fronted(
+            N_FURNACE_TOP,
+            N_FURNACE_TOP,
+            N_FURNACE_SIDE,
+            &["dropper_front"],
+        ),
+        PISTON => layered(&["piston_top"], &["piston_bottom"], &["piston_side"]),
+        STICKY_PISTON => layered(&["piston_top_sticky"], &["piston_bottom"], &["piston_side"]),
+        OBSERVER => FaceSpec {
+            north: &["observer_back"],
+            ..fronted(
+                &["observer_top"],
+                &["observer_top"],
+                &["observer_side"],
+                &["observer_front"],
+            )
+        },
+        CRAFTER => FaceSpec {
+            west: &["crafter_west"],
+            north: &["crafter_south"],
+            ..fronted(
+                &["crafter_top"],
+                &["crafter_bottom"],
+                &["crafter_east"],
+                &["crafter_north"],
+            )
+        },
+        TNT => layered(&["tnt_top"], &["tnt_bottom"], &["tnt_side"]),
+        RESPAWN_ANCHOR => layered(
+            &["respawn_anchor_top_off"],
+            &["respawn_anchor_bottom"],
+            &["respawn_anchor_side0"],
+        ),
+        CHARGED_RESPAWN_ANCHOR => layered(
+            &["respawn_anchor_top"],
+            &["respawn_anchor_bottom"],
+            &["respawn_anchor_side4"],
+        ),
+        JIGSAW => layered(&["jigsaw_top"], &["jigsaw_bottom"], &["jigsaw_side"]),
+        TEST_BLOCK => simple(&["test_block_start"]),
+        FULL_CHISELED_BOOKSHELF => fronted(
+            &["chiseled_bookshelf_top"],
+            &["chiseled_bookshelf_top"],
+            &["chiseled_bookshelf_side"],
+            &["chiseled_bookshelf_occupied"],
+        ),
+        UNLIT_REDSTONE_LAMP => simple(&["redstone_lamp"]),
+        UNLIT_COPPER_BULB => simple(&["copper_bulb"]),
+        UNLIT_EXPOSED_COPPER_BULB => simple(&["exposed_copper_bulb"]),
+        UNLIT_WEATHERED_COPPER_BULB => simple(&["weathered_copper_bulb"]),
+        UNLIT_OXIDIZED_COPPER_BULB => simple(&["oxidized_copper_bulb"]),
+        SNOWY_GRASS_BLOCK | SNOWY_PODZOL | SNOWY_MYCELIUM => {
+            layered(&["snow"], N_DIRT, &["grass_block_snow"])
+        }
+        OPEN_BARREL => layered(&["barrel_top_open"], &["barrel_bottom"], &["barrel_side"]),
+        COMMAND_BLOCK => FaceSpec {
+            front: &["command_block_front"],
+            north: &["command_block_back"],
+            ..simple(&["command_block_side"])
+        },
+        CHAIN_COMMAND_BLOCK => FaceSpec {
+            front: &["chain_command_block_front"],
+            north: &["chain_command_block_back"],
+            ..simple(&["chain_command_block_side"])
+        },
+        REPEATING_COMMAND_BLOCK => FaceSpec {
+            front: &["repeating_command_block_front"],
+            north: &["repeating_command_block_back"],
+            ..simple(&["repeating_command_block_side"])
+        },
         _ => material(block).map_or(none, |m| simple(m.filenames)),
     }
 }

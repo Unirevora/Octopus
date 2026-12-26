@@ -15,7 +15,14 @@ fn tint(base: Vec3, factor: f32) -> Vec3 {
     }
 }
 
-pub(super) fn sample_material(id: u8, face: FaceInfo, x: usize, y: usize, seed: u32) -> Texel {
+pub(super) fn sample_material(
+    id: BlockId,
+    face: FaceInfo,
+    x: usize,
+    y: usize,
+    seed: u32,
+    pos: (i32, i32, i32),
+) -> Texel {
     use Finish::*;
     let m = &MATERIALS[usize::from(id - EXPANSION_START)];
     let mut base = hex(m.base_rgb);
@@ -213,6 +220,30 @@ pub(super) fn sample_material(id: u8, face: FaceInfo, x: usize, y: usize, seed: 
         Concrete => 1. + grain * 0.055,
         FiredClay => 1. + patch(5) * 0.10 + grain * 0.048,
         Detail(finish) => return building::sample_detail(m, finish, face, (x, y), seed, grain),
+        Beam { source, axis } => {
+            let (u, v) = if rotate_grain(axis, face.axis) {
+                (y, 15 - x)
+            } else {
+                (x, y)
+            };
+            let normal = if face.axis == axis {
+                1
+            } else if face.axis == 1 {
+                axis
+            } else {
+                face.axis
+            };
+            return texel(
+                source,
+                FaceInfo {
+                    axis: normal,
+                    neg: face.neg,
+                },
+                u,
+                v,
+                pos,
+            );
+        }
     };
     // Match the hand-authored blocks' indexed-palette look. Reserve ramps for
     // patina patches, crystal veins and lantern cells; keep concrete grain subtle.

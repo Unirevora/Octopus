@@ -1,5 +1,4 @@
 use super::*;
-use crate::block::HOTBARS;
 use crate::block::{COAL_ORE, GRASS, SNOW, STONE};
 
 fn test_canvas(width: usize, height: usize) -> Canvas {
@@ -165,7 +164,8 @@ fn layout_rects_match_panels_and_do_not_overlap() {
         assert_eq!(tabs.len(), INVENTORY_TAB_COUNT);
         assert_rects_inside(&tabs, inv_panel);
         for (index, tab) in tabs.iter().enumerate() {
-            assert!((12..=18).contains(&tab.w));
+            assert!((INVENTORY_TAB_MIN_W..=INVENTORY_TAB_MAX_W).contains(&tab.w));
+            assert!(tab.w >= 2 + Canvas::text_width(INVENTORY_TAB_NAMES[index]) as i32);
             assert_eq!(tab.h, 3);
             if index > 0 {
                 assert!(tabs[index - 1].x + tabs[index - 1].w <= tab.x);
@@ -178,6 +178,12 @@ fn layout_rects_match_panels_and_do_not_overlap() {
         let slots = inventory_slot_rects(cols, rows);
         assert_eq!(slots.len(), visible_rows * GRID_COLS);
         assert_rects_inside(&slots, inv_panel);
+        let bar = inventory_hotbar_rects(cols, rows);
+        assert_rects_inside(&bar, inv_panel);
+        for rect in bar {
+            assert!(rect.y > slots.last().unwrap().y + slot_h - 1);
+            assert_eq!(inventory_slot_at(cols, rows, rect.x, rect.y), None);
+        }
         let step = slots[1].x - slots[0].x;
         assert!((7..=13).contains(&step));
         for row in 0..visible_rows {
@@ -279,9 +285,12 @@ fn tiny_and_odd_sizes_are_stable_without_panicking() {
             draw_inventory(
                 &mut canvas,
                 &InventoryView {
-                    hover: Some(cursor),
+                    search: None,
+                    hover_slot: None,
+                    carried: None,
                     hover_tab: Some(2),
-                    selected_block: HOTBARS[0][0],
+                    hotbar: [Some(GRASS); 9],
+                    slot: 0,
                     tab,
                     cursor,
                     scroll_row: 1,
@@ -321,11 +330,14 @@ fn inventory_draws_all_tabs_labels_and_info_for_every_hover() {
             draw_inventory(
                 &mut canvas,
                 &InventoryView {
-                    hover,
+                    search: None,
+                    hover_slot: None,
+                    carried: None,
                     hover_tab: Some(3),
-                    selected_block: GRASS,
+                    hotbar: [Some(GRASS); 9],
+                    slot: 0,
                     tab: 2,
-                    cursor: 0,
+                    cursor: hover.unwrap_or(0),
                     scroll_row: 0,
                     octant: true,
                 },
@@ -391,11 +403,14 @@ fn inventory_marks_equipped_hovered_and_hovered_tab() {
     draw_inventory(
         &mut canvas,
         &InventoryView {
-            hover: Some(coal_ore_index),
+            search: None,
+            hover_slot: None,
+            carried: None,
             hover_tab: Some(1),
-            selected_block: GRASS,
+            hotbar: [Some(GRASS); 9],
+            slot: 0,
             tab: 2,
-            cursor: grass_index,
+            cursor: coal_ore_index,
             scroll_row: 0,
             octant: true,
         },
@@ -406,14 +421,14 @@ fn inventory_marks_equipped_hovered_and_hovered_tab() {
     assert_eq!(equipped_indicator.ch, '●');
     assert_eq!(equipped_indicator.fg, C_CORAL);
     assert_eq!(equipped_indicator.bg, C_PANEL_HI);
-    assert_eq!(cell_at(&canvas, equipped.x + 1, equipped.y).fg, C_CREAM);
+    assert_eq!(cell_at(&canvas, equipped.x + 1, equipped.y).ch, ' ');
 
     let hovered = slots[coal_ore_index];
     let focus_indicator = cell_at(&canvas, hovered.x, hovered.y);
     assert_eq!(focus_indicator.ch, '▸');
     assert_eq!(focus_indicator.fg, C_AQUA);
     assert_eq!(focus_indicator.bg, C_FOCUS);
-    assert_eq!(cell_at(&canvas, hovered.x + 1, hovered.y).fg, C_CREAM);
+    assert_eq!(cell_at(&canvas, hovered.x + 1, hovered.y).fg, C_AQUA);
 
     let normal = slots[stone_index];
     assert_eq!(cell_at(&canvas, normal.x, normal.y).bg, C_SLOT_TOP);
@@ -421,28 +436,20 @@ fn inventory_marks_equipped_hovered_and_hovered_tab() {
         cell_at(&canvas, normal.x + normal.w - 2, normal.y + 2).bg,
         C_SLOT_BOTTOM
     );
-    assert_eq!(
-        cell_at(&canvas, normal.x + 1, normal.y).fg,
-        if stone_index / GRID_COLS == coal_ore_index / GRID_COLS {
-            C_GOLD
-        } else {
-            C_MUTED
-        },
-    );
-
     // 第二行确实有独立槽位与物品（雪块位于 Natural 第 2 行首格）。
     let second_row = slots[9];
     assert_eq!(second_row.y, slots[0].y + SLOT_H_LARGE);
     assert_eq!(snow_index, 9);
-    assert_eq!(cell_at(&canvas, second_row.x + 1, second_row.y).ch, '1');
-    assert_eq!(
-        cell_at(&canvas, second_row.x + 1, second_row.y).fg,
-        if coal_ore_index / GRID_COLS == 1 {
-            C_GOLD
-        } else {
-            C_MUTED
-        },
-    );
+    // Only the actual hotbar carries number bindings.
+    assert_eq!(cell_at(&canvas, second_row.x + 1, second_row.y).ch, ' ');
+    let bar = inventory_hotbar_rects(cols, rows);
+    for (index, rect) in bar.into_iter().enumerate() {
+        assert_eq!(
+            cell_at(&canvas, rect.x, rect.y).ch,
+            char::from(b'1' + index as u8)
+        );
+        assert_eq!(inventory_hotbar_at(cols, rows, rect.x, rect.y), Some(index));
+    }
     let second_icon_x = second_row.x + (second_row.w - 7) / 2;
     assert!((second_row.y + 1..second_row.y + 5)
         .any(|y| { (second_icon_x..second_icon_x + 7).any(|x| cell_at(&canvas, x, y).ch != ' ') }));
@@ -486,9 +493,12 @@ fn inventory_marks_equipped_hovered_and_hovered_tab() {
     draw_inventory(
         &mut both,
         &InventoryView {
-            hover: Some(grass_index),
+            search: None,
+            hover_slot: None,
+            carried: None,
             hover_tab: None,
-            selected_block: GRASS,
+            hotbar: [Some(GRASS); 9],
+            slot: 0,
             tab: 2,
             cursor: grass_index,
             scroll_row: 0,
@@ -520,9 +530,12 @@ fn inventory_renders_every_block_icon_tab_and_glyph_mode() {
                 draw_inventory(
                     &mut canvas,
                     &InventoryView {
-                        hover: None,
+                        search: None,
+                        hover_slot: None,
+                        carried: None,
                         hover_tab: None,
-                        selected_block: block,
+                        hotbar: [Some(block); 9],
+                        slot: 0,
                         tab,
                         cursor: item_index,
                         scroll_row,
@@ -581,9 +594,12 @@ fn inventory_renders_every_block_icon_tab_and_glyph_mode() {
     draw_inventory(
         &mut plain,
         &InventoryView {
-            hover: None,
+            search: None,
+            hover_slot: None,
+            carried: None,
             hover_tab: None,
-            selected_block: GRASS,
+            hotbar: [Some(GRASS); 9],
+            slot: 0,
             tab: 2,
             cursor: 0,
             scroll_row: 0,
@@ -613,9 +629,12 @@ fn inventory_compact_layout_scrolls_rows_and_reports_range() {
     draw_inventory(
         &mut canvas,
         &InventoryView {
-            hover: None,
+            search: None,
+            hover_slot: None,
+            carried: None,
             hover_tab: None,
-            selected_block: GRASS,
+            hotbar: [Some(GRASS); 9],
+            slot: 0,
             tab: 2,
             cursor,
             scroll_row: 2,
@@ -997,11 +1016,14 @@ fn inventory_hit_rects_match_drawn_hover_slot_and_tab() {
     draw_inventory(
         &mut canvas,
         &InventoryView {
-            hover: Some(cell),
+            search: None,
+            hover_slot: None,
+            carried: None,
             hover_tab: None,
-            selected_block: GRASS,
+            hotbar: [Some(GRASS); 9],
+            slot: 0,
             tab: 2,
-            cursor: 0,
+            cursor: cell,
             scroll_row: 0,
             octant: true,
         },
@@ -1027,9 +1049,12 @@ fn inventory_hit_rects_match_drawn_hover_slot_and_tab() {
     draw_inventory(
         &mut tab_canvas,
         &InventoryView {
-            hover: None,
+            search: None,
+            hover_slot: None,
+            carried: None,
             hover_tab: Some(2),
-            selected_block: GRASS,
+            hotbar: [Some(GRASS); 9],
+            slot: 0,
             tab: 3,
             cursor: 0,
             scroll_row: 0,
@@ -1136,9 +1161,12 @@ fn polish_inventory_last_page_keeps_scroll_hint_and_detail_at_minimum_size() {
             draw_inventory(
                 &mut canvas,
                 &InventoryView {
-                    hover: None,
+                    search: None,
+                    hover_slot: None,
+                    carried: None,
                     hover_tab: None,
-                    selected_block: items[cursor],
+                    hotbar: [Some(items[cursor]); 9],
+                    slot: 0,
                     tab,
                     cursor,
                     scroll_row,
@@ -1158,6 +1186,8 @@ fn polish_inventory_last_page_keeps_scroll_hint_and_detail_at_minimum_size() {
             assert!(ansi.contains(def(items[cursor]).name_zh));
             assert!(ansi.contains("已装备"));
             assert!(ansi.contains("PgUp/PgDn"));
+            assert!(ansi.contains("/ 搜索"));
+            assert!(ansi.contains("E 返回"));
             assert_eq!(ansi.matches(tab_name).count(), 1);
             let slots = inventory_slot_rects(cols, rows);
             let slot = slots[cursor - scroll_row * GRID_COLS];
@@ -1167,5 +1197,33 @@ fn polish_inventory_last_page_keeps_scroll_hint_and_detail_at_minimum_size() {
             );
             assert_wide_invariants(&canvas);
         }
+    }
+}
+
+#[test]
+fn inventory_search_keeps_query_cursor_and_shortcuts_visible() {
+    for (cols, rows) in [(80, 24), (120, 36), (140, 40)] {
+        let mut canvas = test_canvas(cols, rows);
+        let query = "红色陶瓦".repeat(12);
+        let view = InventoryView {
+            search: Some((&query, &[])),
+            hover_tab: None,
+            hover_slot: None,
+            carried: None,
+            hotbar: [None; 9],
+            slot: 0,
+            tab: 2,
+            cursor: 0,
+            scroll_row: 0,
+            octant: true,
+        };
+        draw_inventory(&mut canvas, &view);
+        let text = canvas.to_ansi(false);
+        let header = inventory_metrics(cols, rows).body_y + 1;
+        let content = cells_to_text(&canvas, header, 0, cols as i32);
+        assert!(content.contains("瓦▏"), "{content}");
+        assert!(text.contains("没有匹配的方块"));
+        assert!(text.contains("快捷栏") && text.contains("Esc 返回分类"));
+        assert_wide_invariants(&canvas);
     }
 }

@@ -15,7 +15,7 @@ pub fn spawn_block_particles(
     x: i32,
     y: i32,
     z: i32,
-    block: u8,
+    block: BlockId,
     count: usize,
     rng: &mut Rng,
 ) {
@@ -59,10 +59,7 @@ pub fn update_particles(particles: &mut Vec<Particle>, world: &World, dt: f32) {
         particle.life -= dt;
         particle.vel.y -= 13.0 * dt;
         let next = particle.pos + particle.vel * dt;
-        let bx = next.x.floor() as i32;
-        let by = next.y.floor() as i32;
-        let bz = next.z.floor() as i32;
-        if world.solid_for_collision(bx, by, bz) {
+        if world.occludes_particle(next) {
             particle.vel.x *= -0.32;
             particle.vel.z *= -0.32;
             particle.vel.y *= -0.18;
@@ -147,6 +144,54 @@ fn clip_near(mut a: Vec3, mut b: Vec3, near: f32) -> Option<(Vec3, Vec3)> {
     Some((a, b))
 }
 
+/// Find the outline of the union, not the edges between individual pieces.
+/// Each u16 holds the occupied intervals along one axis of the model. At a
+/// grid line there is an edge if one or three quadrants are occupied, or
+/// if two occupied quadrants touch diagonally. Collinear runs draw once.
+fn model_edges(parts: &crate::geometry::Boxes, mut edge: impl FnMut(Vec3, Vec3)) {
+    for axis in 0..3 {
+        let mut occupancy = [[0u16; 18]; 18];
+        for b in parts.iter() {
+            let units = |p: Vec3| [p.x, p.y, p.z].map(|c| (c * 16.) as usize);
+            let min = units(b.min);
+            let max = units(b.max);
+            let u = (axis + 1) % 3;
+            let v = (axis + 2) % 3;
+            let mask = ((1u32 << max[axis]) - (1u32 << min[axis])) as u16;
+            for row in &mut occupancy[min[u] + 1..=max[u]] {
+                for cell in &mut row[min[v] + 1..=max[v]] {
+                    *cell |= mask;
+                }
+            }
+        }
+        for i in 0..=16 {
+            for j in 0..=16 {
+                let [a, b, c, d] = [
+                    occupancy[i][j],
+                    occupancy[i + 1][j],
+                    occupancy[i + 1][j + 1],
+                    occupancy[i][j + 1],
+                ];
+                let mut lines = u32::from((a ^ b ^ c ^ d) | ((a ^ b) & (b ^ c) & (c ^ d)));
+                while lines != 0 {
+                    let start = lines.trailing_zeros();
+                    let end = start + (lines >> start).trailing_ones();
+                    let vertex = |k: u32| {
+                        let (t, u, v) = (k as f32 / 16., i as f32 / 16., j as f32 / 16.);
+                        match axis {
+                            0 => Vec3::new(t, u, v),
+                            1 => Vec3::new(v, t, u),
+                            _ => Vec3::new(u, v, t),
+                        }
+                    };
+                    edge(vertex(start), vertex(end));
+                    lines &= u32::MAX << end;
+                }
+            }
+        }
+    }
+}
+
 pub fn draw_selection_outline(
     pixels: &mut [[u8; 3]],
     width: usize,
@@ -154,7 +199,28 @@ pub fn draw_selection_outline(
     basis: &CameraBasis,
     hit: &RayHit,
     time: f32,
+    model: Option<&crate::geometry::Boxes>,
 ) {
+    let (color, outline) = sight_colors(pixels, width, height);
+    let alpha = 0.82 + 0.10 * (time * 4.0).sin();
+    let mut draw = |a, b| {
+        if let Some((a, b)) = clip_near(basis.to_camera_space(a), basis.to_camera_space(b), 0.06) {
+            let (x0, y0) = basis.camera_to_screen(a);
+            let (x1, y1) = basis.camera_to_screen(b);
+            draw_line_blended(pixels, width, height, x0, y0, x1, y1, color, alpha, outline);
+        }
+    };
+    if let Some(parts) = model {
+        let at = Vec3::new(hit.x as f32, hit.y as f32, hit.z as f32);
+        let eye = basis.origin - at;
+        model_edges(parts, |a, b| {
+            let mid = (a + b) * 0.5;
+            if is_glass(hit.block) || parts.intersect(eye, mid - eye, 0.999).is_none() {
+                draw(at + a, at + b);
+            }
+        });
+        return;
+    }
     let plant = is_environment_plant(hit.block);
     let (min, max) = if plant {
         // Crossed-plane plants have no collision volume. Keep their selection
@@ -213,7 +279,7 @@ pub fn draw_selection_outline(
     // A convex opaque block hides its own back edges. Corner bits encode
     // max-X / max-Y / max-Z; an edge belongs to the faces its corners share.
     // Glass, ice and perforated leaves retain the see-through wireframe.
-    let visible_faces = if LIGHT_CLASSES[hit.block as usize] == LIGHT_OPAQUE {
+    let visible_faces = if LIGHT_CLASSES[canonical(hit.block) as usize] == LIGHT_OPAQUE {
         let eye = basis.origin - center;
         [eye.x, eye.y, eye.z]
             .into_iter()
@@ -231,18 +297,9 @@ pub fn draw_selection_outline(
     let corner_faces = |i: usize| -> u8 {
         (1 << (i & 1)) | (1 << (2 + ((i >> 1) & 1))) | (1 << (4 + ((i >> 2) & 1)))
     };
-    let (color, outline) = sight_colors(pixels, width, height);
-    let alpha = 0.82 + 0.10 * (time * 4.0).sin();
     for (ia, ib) in edges {
-        if corner_faces(ia) & corner_faces(ib) & visible_faces == 0 {
-            continue;
-        }
-        let a = basis.to_camera_space(corners[ia]);
-        let b = basis.to_camera_space(corners[ib]);
-        if let Some((a, b)) = clip_near(a, b, 0.06) {
-            let (x0, y0) = basis.camera_to_screen(a);
-            let (x1, y1) = basis.camera_to_screen(b);
-            draw_line_blended(pixels, width, height, x0, y0, x1, y1, color, alpha, outline);
+        if corner_faces(ia) & corner_faces(ib) & visible_faces != 0 {
+            draw(corners[ia], corners[ib]);
         }
     }
 }
@@ -340,6 +397,18 @@ mod outline_tests {
     use super::*;
 
     #[test]
+    fn union_outline_has_no_internal_tread_or_pane_seams() {
+        for (id, count) in [(OAK_SLAB, 12), (OAK_STAIRS, 18), (GLASS_PANE, 12)] {
+            let mut edges = 0;
+            model_edges(&crate::geometry::icon_boxes(id), |a, b| {
+                assert_ne!(a, b);
+                edges += 1;
+            });
+            assert_eq!(edges, count, "{}", def(id).name_zh);
+        }
+    }
+
+    #[test]
     fn opaque_cube_hides_its_back_edges_but_glass_preserves_them() {
         let (w, h) = (160, 100);
         let basis = Camera::new(Vec3::new(0.5, 0.5, 3.0), 0.0, 0.0).basis(w, h, 1.0);
@@ -354,7 +423,7 @@ mod outline_tests {
                 dist: 2.0,
             };
             let mut frame = vec![background; w * h];
-            draw_selection_outline(&mut frame, w, h, &basis, &hit, 0.0);
+            draw_selection_outline(&mut frame, w, h, &basis, &hit, 0.0, None);
             let ink_at = |z| {
                 let (x, y, _) = basis.project(Vec3::new(-0.006, 0.5, z)).unwrap();
                 frame[y.round() as usize * w + x.round() as usize] != background

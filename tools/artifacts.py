@@ -21,6 +21,8 @@ SCENES = {
     # (headless view, time, glyph mode)
     "play": ("play", "16.8", "octant"),
     "inventory": ("inventory", "16.8", "octant"),
+    "stairs": ("stairs", "16.8", "octant"),
+    "fixtures": ("fixtures", "16.8", "octant"),
     "command": ("command", "16.8", "octant"),
     "dawn": ("play", "6", "octant"),
     "sunset": ("play", "18.2", "octant"),
@@ -35,10 +37,6 @@ SCENES = {
 
 def sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
-
-
-def project_output(root: Path, *parts: str) -> Path:
-    return inside(root, *parts)
 
 
 def build_executable() -> Path:
@@ -89,8 +87,10 @@ def windows_architecture(data: bytes) -> str:
     return architecture
 
 
-def write_windows_package(output: Path, binary: bytes, version: str, fonts: Path) -> Path:
-    """Write a content-addressed local snapshot; never overwrite a package."""
+def write_windows_package(
+    output: Path, binary: bytes, version: str, fonts: Path, *, release: bool = False
+) -> Path:
+    """Keep local packages content-addressed, with stable download names for releases."""
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)*", version):
         raise ValueError("Unexpected Octopus version")
     if PRIVATE_ATLAS_MARKER in binary:
@@ -113,8 +113,10 @@ def write_windows_package(output: Path, binary: bytes, version: str, fonts: Path
             archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
     packed = buffer.getvalue()
     checksum = sha256(packed)
-    name = f"octopus-{version}-snapshot-windows-{architecture}-{checksum[:12]}"
-    path = output / name
+    variant = "" if release else "-snapshot"
+    stem = f"octopus-{version}{variant}-windows-{architecture}"
+    path = output / f"{stem}-{checksum[:12]}"
+    name = stem if release else path.name
     outputs = {
         **contents,
         f"{name}.zip": packed,
@@ -150,7 +152,7 @@ def capture_scenes(args: argparse.Namespace) -> Path:
         raise RuntimeError("Screenshot capture requires Pillow (python -m pip install Pillow)")
     if not 80 <= args.cols <= 500 or not 24 <= args.rows <= 180:
         raise ValueError("Use 80-500 columns and 24-180 rows")
-    output = project_output(QA, "screenshots", f"capture-{run}")
+    output = inside(QA, "screenshots", f"capture-{run}")
     if output.exists():
         raise FileExistsError(f"{output} already exists; choose a new --run name")
     exe = build_executable()
@@ -182,7 +184,11 @@ def capture_scenes(args: argparse.Namespace) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("package", help="package the local Windows executable, without publishing")
+    package = commands.add_parser("package", help="package the Windows executable locally")
+    package.add_argument(
+        "--release", action="store_true",
+        help="use stable release filenames for the ZIP and checksum, without publishing",
+    )
     commands.add_parser("paths", help="print the canonical generated-file locations")
     capture = commands.add_parser("capture", help="save ANSI and PNG scenes under target/artifacts/qa")
     capture.add_argument("--run", required=True, help="name of this new screenshot run")
@@ -202,7 +208,7 @@ def main() -> int:
             label, number = version.split(maxsplit=1)
             if label != "octopus":
                 raise RuntimeError("Unexpected binary version output")
-            print(write_windows_package(PACKAGES, exe.read_bytes(), number, FONTS))
+            print(write_windows_package(PACKAGES, exe.read_bytes(), number, FONTS, release=args.release))
         elif args.command == "paths":
             for name, path in layout().items():
                 print(f"{name}={path}")

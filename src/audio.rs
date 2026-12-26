@@ -107,72 +107,94 @@ enum Material {
     Glass,
 }
 
-fn material_of(block_id: u8) -> Material {
-    match block_id {
-        GRASS | DIRT | PODZOL => Material::Earth,
-        STONE
-        | COBBLE
-        | BRICK
-        | STONE_BRICKS
-        | MOSSY_COBBLE
-        | OBSIDIAN
-        | COAL_ORE
-        | IRON_ORE
-        | GOLD_ORE
-        | DIAMOND_ORE
-        | EMERALD_ORE
-        | LAPIS_ORE
-        | COAL_BLOCK
-        | IRON_BLOCK
-        | GOLD_BLOCK
-        | DIAMOND_BLOCK
-        | EMERALD_BLOCK
-        | LAPIS_BLOCK
-        | MOSSY_STONE_BRICKS
-        | CRACKED_STONE_BRICKS
-        | CHISELED_STONE_BRICKS
-        | SANDSTONE
-        | RED_SANDSTONE
-        | TERRACOTTA
-        | FURNACE
-        | BEDROCK => Material::Stone,
-        LOG | SPRUCE_LOG | BIRCH_LOG | JUNGLE_LOG | ACACIA_LOG | DARK_OAK_LOG | PLANKS
-        | SPRUCE_PLANKS | BIRCH_PLANKS | BOOKSHELF | CRAFTING_TABLE | PUMPKIN => Material::Wood,
+fn material_of(block_id: BlockId) -> Material {
+    let block_id = base_material(block_id);
+    let id = beam(block_id).map_or(block_id, |(upright, _)| upright);
+    match id {
+        COARSE_DIRT | ROOTED_DIRT | MYCELIUM | MUDDY_MANGROVE_ROOTS | CRIMSON_NYLIUM
+        | WARPED_NYLIUM | SNOWY_GRASS_BLOCK | SNOWY_PODZOL | SNOWY_MYCELIUM => Material::Earth,
+        OAK_WOOD..=STRIPPED_BAMBOO_BLOCK
+        | POPLAR_LOG..=POPLAR_PLANKS
+        | BEE_NEST
+        | FULL_BEE_NEST
+        | FULL_BEEHIVE
+        | CREAKING_HEART
+        | AWAKE_CREAKING_HEART
+        | CARVED_PUMPKIN
+        | CARTOGRAPHY_TABLE..=LOOM
+        | FULL_CHISELED_BOOKSHELF
+        | OPEN_BARREL
+        | PISTON
+        | STICKY_PISTON => Material::Wood,
+        PALE_MOSS_BLOCK
+        | BROWN_MUSHROOM_BLOCK..=MUSHROOM_STEM
+        | NETHER_WART_BLOCK
+        | WARPED_WART_BLOCK
+        | SCULK
+        | SCULK_CATALYST
+        | BLOOMING_SCULK_CATALYST
+        | TNT => Material::Leaf,
+        SUSPICIOUS_SAND | SUSPICIOUS_GRAVEL => Material::Sand,
+        SNOW_BRICKS => Material::Snow,
+        BUDDING_AMETHYST
+        | PACKED_ICE_BRICKS
+        | CHISELED_PACKED_ICE
+        | UNLIT_REDSTONE_LAMP..=UNLIT_OXIDIZED_COPPER_BULB => Material::Glass,
+        GRASS | DIRT | PODZOL | MUD | PACKED_MUD | SOUL_SOIL => Material::Earth,
+        LOG
+        | SPRUCE_LOG
+        | BIRCH_LOG
+        | JUNGLE_LOG
+        | ACACIA_LOG
+        | DARK_OAK_LOG
+        | PLANKS
+        | SPRUCE_PLANKS
+        | BIRCH_PLANKS
+        | BOOKSHELF
+        | CRAFTING_TABLE
+        | PUMPKIN
+        | JUNGLE_PLANKS..=MANGROVE_LOG
+        | STRIPPED_OAK_LOG..=STRIPPED_WARPED_STEM
+        | CHISELED_BOOKSHELF
+        | PALE_OAK_PLANKS
+        | PALE_OAK_LOG
+        | STRIPPED_PALE_OAK_LOG
+        | BARREL
+        | BEEHIVE
+        | NOTE_BLOCK
+        | JUKEBOX
+        | MELON
+        | JACK_O_LANTERN => Material::Wood,
         LEAVES | PINE_LEAVES | BIRCH_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES | DARK_OAK_LEAVES
-        | CACTUS | MOSS_BLOCK => Material::Leaf,
-        SAND | RED_SAND | GRAVEL | CLAY => Material::Sand,
-        SNOW | WHITE_WOOL | RED_WOOL | BLUE_WOOL | ORANGE_WOOL | MAGENTA_WOOL | LIGHT_BLUE_WOOL
-        | YELLOW_WOOL | LIME_WOOL | PINK_WOOL | GRAY_WOOL | LIGHT_GRAY_WOOL | CYAN_WOOL
-        | PURPLE_WOOL | BROWN_WOOL | GREEN_WOOL | BLACK_WOOL => Material::Snow,
+        | CACTUS | MOSS_BLOCK | HAY_BLOCK | DRIED_KELP_BLOCK | TARGET => Material::Leaf,
+        SAND
+        | RED_SAND
+        | GRAVEL
+        | CLAY
+        | SOUL_SAND
+        | WHITE_CONCRETE_POWDER..=BLACK_CONCRETE_POWDER => Material::Sand,
+        SNOW
+        | WHITE_WOOL..=BLUE_WOOL
+        | ORANGE_WOOL..=BLACK_WOOL
+        | SPONGE
+        | WET_SPONGE
+        | HONEYCOMB_BLOCK => Material::Snow,
         GLASS
         | GLOWSTONE
         | ICE
+        | BLUE_ICE
         | SEA_LANTERN
-        | WHITE_STAINED_GLASS
-        | ORANGE_STAINED_GLASS
-        | MAGENTA_STAINED_GLASS
-        | LIGHT_BLUE_STAINED_GLASS
-        | YELLOW_STAINED_GLASS
-        | LIME_STAINED_GLASS
-        | PINK_STAINED_GLASS
-        | GRAY_STAINED_GLASS
-        | LIGHT_GRAY_STAINED_GLASS
-        | CYAN_STAINED_GLASS
-        | PURPLE_STAINED_GLASS
-        | BLUE_STAINED_GLASS
-        | BROWN_STAINED_GLASS
-        | GREEN_STAINED_GLASS
-        | RED_STAINED_GLASS
-        | BLACK_STAINED_GLASS => Material::Glass,
-        JUNGLE_PLANKS..=MANGROVE_LOG => Material::Wood,
-        MUD | PACKED_MUD => Material::Earth,
-        SHROOMLIGHT | OCHRE_FROGLIGHT => Material::Glass,
-        STRIPPED_OAK_LOG..=STRIPPED_WARPED_STEM | CHISELED_BOOKSHELF => Material::Wood,
-        HAY_BLOCK | DRIED_KELP_BLOCK => Material::Leaf,
-        VERDANT_FROGLIGHT | PEARLESCENT_FROGLIGHT => Material::Glass,
-        EXPANSION_START..=LAST_BLOCK_ID => Material::Stone,
+        | WHITE_STAINED_GLASS..=BLACK_STAINED_GLASS
+        | SHROOMLIGHT
+        | OCHRE_FROGLIGHT
+        | VERDANT_FROGLIGHT
+        | PEARLESCENT_FROGLIGHT
+        | REDSTONE_LAMP
+        | COPPER_BULB..=OXIDIZED_COPPER_BULB => Material::Glass,
         id if is_environment_plant(id) => Material::Leaf,
-        _ => Material::Earth,
+        AIR | WATER => Material::Earth,
+        // The remaining materials are ores, stone, metal, ceramics and masonry.
+        _ => Material::Stone,
     }
 }
 
@@ -301,15 +323,15 @@ fn effective_gain(gain: f32, master: f32) -> f32 {
     (gain * master.clamp(0.0, 1.0)).clamp(0.0, 2.0)
 }
 
-pub fn block_break(block_id: u8) {
+pub fn block_break(block_id: BlockId) {
     play(break_sound_for(material_of(block_id)));
 }
 
-pub fn block_place(block_id: u8) {
+pub fn block_place(block_id: BlockId) {
     play(place_sound_for(material_of(block_id)));
 }
 
-pub fn block_step(block_id: u8, gain: f32) {
+pub fn block_step(block_id: BlockId, gain: f32) {
     play_with(step_sound_for(material_of(block_id)), gain, 1.0);
 }
 
@@ -1507,6 +1529,33 @@ mod tests {
         assert_eq!(material_of(SHORT_GRASS), Material::Leaf);
         assert_eq!(material_of(POPPY), Material::Leaf);
         assert_eq!(material_of(DEAD_BUSH), Material::Leaf);
+        for id in WHITE_CONCRETE_POWDER..=BLACK_CONCRETE_POWDER {
+            assert_eq!(material_of(id), Material::Sand, "concrete powder {id}");
+        }
+        for id in COPPER_BULB..=OXIDIZED_COPPER_BULB {
+            assert_eq!(material_of(id), Material::Glass, "lit bulb {id}");
+        }
+        assert_eq!(material_of(COPPER_ORE), Material::Stone);
+        assert_eq!(material_of(REDSTONE_ORE), Material::Stone);
+        assert_eq!(material_of(SOUL_SOIL), Material::Earth);
+        assert_eq!(material_of(WET_SPONGE), Material::Snow);
+        assert_eq!(material_of(TARGET), Material::Leaf);
+        assert_eq!(material_of(PALE_OAK_LOG), Material::Wood);
+        assert_eq!(material_of(BARREL), Material::Wood);
+        assert_eq!(material_of(POPLAR_LOG_X), Material::Wood);
+        assert_eq!(material_of(STRIPPED_CRIMSON_STEM_Z), Material::Wood);
+        assert_eq!(material_of(QUARTZ_PILLAR_Z), Material::Stone);
+        assert_eq!(material_of(HAY_BLOCK_X), Material::Leaf);
+        assert_eq!(material_of(SNOW_BRICKS), Material::Snow);
+        assert_eq!(material_of(with_state(OAK_DOOR, 31)), Material::Wood);
+        assert_eq!(
+            material_of(with_state(BLUE_STAINED_GLASS_PANE, 1)),
+            Material::Glass
+        );
+        assert_eq!(
+            material_of(with_state(COBBLESTONE_STAIRS, 7)),
+            Material::Stone
+        );
         for id in 0..BLOCK_COUNT {
             let material = material_of(id);
             let break_sound = break_sound_for(material) as usize;

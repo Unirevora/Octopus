@@ -129,7 +129,7 @@ const MASCOT_ROWS: [&str; 16] = [
 
 pub const MASCOT_CELL_WIDTH: i32 = 20;
 pub const MASCOT_CELL_HEIGHT: i32 = 8;
-const MASCOT_BG: Rgb = [9, 21, 36];
+const MASCOT_BG: Rgb = crate::screens::C_PANEL;
 
 fn mascot_color(ch: char) -> Rgb {
     match ch {

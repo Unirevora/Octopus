@@ -896,7 +896,6 @@ impl Canvas {
     }
 
     /// Returns the average of the two pixels for a half-block, otherwise the background.
-    #[allow(dead_code)]
     pub fn cell_color(&self, x: i32, y: i32) -> Rgb {
         if !self.in_bounds(x, y) {
             return DEFAULT_BG;
@@ -1056,7 +1055,6 @@ fn is_halfblock(cell: &Cell) -> bool {
 }
 
 #[inline]
-#[allow(dead_code)]
 fn average_channel(a: u8, b: u8) -> u8 {
     ((a as u16 + b as u16) / 2) as u8
 }

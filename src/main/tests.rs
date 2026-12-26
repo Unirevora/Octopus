@@ -172,3 +172,22 @@ fn frame_step_not_shortened_keeps_scheduled_cadence() {
         start + modal_step
     );
 }
+
+#[test]
+fn camera_turn_argument_requires_benchmark() {
+    assert!(parse_args(&["--benchmark-turn".into()]).is_err());
+    let cli = parse_args(&["--benchmark-turn".into(), "--benchmark=12".into()]).unwrap();
+    assert!(cli.benchmark_turn);
+    assert_eq!(cli.benchmark, Some(12));
+}
+
+#[test]
+fn early_input_frames_do_not_accumulate_future_deadlines() {
+    let start = Instant::now();
+    let step = Duration::from_millis(16);
+    let mut deadline = start + step;
+    for _ in 0..500 {
+        deadline = advance_frame_deadline(deadline, Some(step), step, start);
+    }
+    assert_eq!(deadline, start + step);
+}

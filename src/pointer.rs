@@ -110,6 +110,7 @@ mod platform {
     #[link(name = "user32")]
     extern "system" {
         fn GetForegroundWindow() -> Hwnd;
+        #[cfg(not(test))]
         fn GetAsyncKeyState(key: i32) -> i16;
         fn GetAncestor(window: Hwnd, flags: u32) -> Hwnd;
         fn GetClientRect(window: Hwnd, rect: *mut Rect) -> i32;
@@ -448,7 +449,7 @@ mod platform {
     }
 
     pub fn start_capture() {
-        if cfg!(test) {
+        if cfg!(test) || crate::live_test_duration().is_some() {
             return;
         }
         if OVERLAY.load(Ordering::SeqCst) != 0 {
@@ -460,7 +461,7 @@ mod platform {
     }
 
     pub fn recenter() -> bool {
-        if cfg!(test) {
+        if cfg!(test) || crate::live_test_duration().is_some() {
             return false;
         }
         // SAFETY: All handles are checked for null/negative sizes before use;
@@ -492,7 +493,7 @@ mod platform {
     }
 
     pub fn set_hidden(hidden: bool) {
-        if cfg!(test) {
+        if cfg!(test) || crate::live_test_duration().is_some() {
             return;
         }
         CAPTURED.store(hidden, Ordering::SeqCst);
@@ -511,7 +512,7 @@ mod platform {
     }
 
     pub fn clipboard_text() -> Option<String> {
-        if cfg!(test) {
+        if cfg!(test) || crate::live_test_duration().is_some() {
             return None;
         }
         // SAFETY: Clipboard access is bracketed by OpenClipboard/CloseClipboard
@@ -548,11 +549,8 @@ mod platform {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(not(test))]
     pub fn shift_down() -> bool {
-        if cfg!(test) {
-            return false;
-        }
         // SAFETY: GetAsyncKeyState is a side-effect-free query for the fixed
         // virtual-key constant 0x10 (VK_SHIFT); no pointers are involved.
         (unsafe { GetAsyncKeyState(0x10) } as u16 & 0x8000) != 0
@@ -596,7 +594,9 @@ pub fn clipboard_text() -> Option<String> {
 
 #[cfg(all(target_os = "windows", not(test)))]
 pub fn physical_shift_down() -> Option<bool> {
-    Some(platform::shift_down())
+    crate::live_test_duration()
+        .is_none()
+        .then(platform::shift_down)
 }
 
 #[cfg(not(all(target_os = "windows", not(test))))]

@@ -35,9 +35,10 @@ use std::path::Path;
 use std::time::Instant;
 use world::*;
 
+type FieldId = __FIELD_ID__;
+
 const STRIDE: usize = 4;
 const AREA: usize = WORLD_X * WORLD_Z;
-const BIOMES_COUNT: usize = BIOME_TAIGA as usize + 1;
 
 fn fingerprint(blocks: &[u8]) -> u32 {
     blocks.iter().fold(0x811c_9dc5, |hash, &b| (hash ^ u32::from(b)).wrapping_mul(0x0100_0193))
@@ -55,7 +56,7 @@ fn neighbours(i: usize) -> impl Iterator<Item = usize> {
 }
 
 fn non_ground(b: u8) -> bool {
-    matches!(b, AIR | WATER | ICE | LOG | LEAVES | PINE_LEAVES | CACTUS | SPRUCE_LOG
+    matches!(b as FieldId, AIR | WATER | ICE | LOG | LEAVES | PINE_LEAVES | CACTUS | SPRUCE_LOG
         | BIRCH_LOG | BIRCH_LEAVES | PUMPKIN | JUNGLE_LOG | JUNGLE_LEAVES
         | ACACIA_LOG | ACACIA_LEAVES | DARK_OAK_LOG | DARK_OAK_LEAVES | SHORT_GRASS
         | FERN | POPPY | DANDELION | CORNFLOWER | OXEYE_DAISY | RED_MUSHROOM
@@ -111,25 +112,26 @@ fn coast_reachable(wet: &[u8]) -> Vec<bool> {
 
 
 fn bed_kind(b: u8) -> u8 {
-    match b {
+    match b as FieldId {
         SAND | RED_SAND => 1,
         GRAVEL => 2,
         CLAY => 3,
         STONE | COBBLE | MOSSY_COBBLE | SANDSTONE | RED_SANDSTONE
-        | GRANITE | ANDESITE | DIORITE | DEEPSLATE => 4,
+        | GRANITE | ANDESITE | DIORITE | DEEPSLATE | BASALT | SMOOTH_BASALT | CALCITE | TUFF => 4,
         MUD | PACKED_MUD => 5,
         _ => 6,
     }
 }
 
 fn herb(b: u8) -> bool {
-    matches!(b, SHORT_GRASS | FERN | POPPY | DANDELION | CORNFLOWER | OXEYE_DAISY)
+    matches!(b as FieldId, SHORT_GRASS | FERN | POPPY | DANDELION | CORNFLOWER | OXEYE_DAISY)
 }
 
 fn climate_family(b: u8) -> i8 {
     match b {
         BIOME_SNOWLANDS | BIOME_TAIGA => -1,
-        BIOME_DESERT | BIOME_SAVANNA | BIOME_JUNGLE => 1,
+        // IDs 13 and 15 are badlands and mangrove; v4 has no names for them.
+        BIOME_DESERT | BIOME_SAVANNA | BIOME_JUNGLE | 13 | 15 => 1,
         _ => 0,
     }
 }
@@ -171,7 +173,7 @@ fn ecology(
             let support = blocks[(herb_height - 1) * AREA + i];
             result.herbs_in_wet += usize::from(wet[i] != 0);
             result.herbs_on_rock += usize::from(bed_kind(support) == 4);
-            grasses[i] = u8::from(blocks[herb_height * AREA + i] == SHORT_GRASS);
+            grasses[i] = u8::from(blocks[herb_height * AREA + i] == SHORT_GRASS as u8);
         }
         if wet[i] != 0 {
             beds[i] = bed_kind(floor[i]);
@@ -184,7 +186,7 @@ fn ecology(
                 result.marine_deep[grade] += 1;
             }
         } else if y > SEA_LEVEL as u8 && y <= 55
-            && matches!(floor[i], GRASS | DIRT | PODZOL | MOSS_BLOCK | MUD | PACKED_MUD | CLAY)
+            && matches!(floor[i] as FieldId, GRASS | DIRT | PODZOL | MOSS_BLOCK | MUD | PACKED_MUD | CLAY)
             && neighbours(i).all(|j| y.abs_diff(cols[j][0]) <= 2)
         {
             result.soil_sites += 1;
@@ -203,8 +205,8 @@ fn ecology(
             for j in neighbours(i).filter(|&j| j > i && wet[j] == 0) {
                 let [ny, near] = cols[j];
                 if ny < SEA_LEVEL as u8 { continue; }
-                let snow_hot = (floor[i] == SNOW && climate_family(near) == 1)
-                    || (floor[j] == SNOW && climate_family(b) == 1);
+                let snow_hot = (floor[i] == SNOW as u8 && climate_family(near) == 1)
+                    || (floor[j] == SNOW as u8 && climate_family(b) == 1);
                 if snow_hot {
                     if result.all_snow_hot_edges == 0 {
                         result.snow_front = [(i % WORLD_X) as i32, (i / WORLD_X) as i32,
@@ -213,12 +215,12 @@ fn ecology(
                     result.all_snow_hot_edges += 1;
                 }
                 if y <= 55 && ny <= 55 && y.abs_diff(ny) <= 2 {
-                    let sand = |b| matches!(b, SAND | RED_SAND | TERRACOTTA);
+                    let sand = |b| matches!(b as FieldId, SAND | RED_SAND | TERRACOTTA);
                     result.comparable_edges += 1;
                     result.hard_climate_edges += usize::from(climate_family(b) * climate_family(near) == -1);
                     result.snow_hot_edges += usize::from(snow_hot);
-                    result.snow_sand_edges += usize::from((floor[i] == SNOW && sand(floor[j]))
-                        || (floor[j] == SNOW && sand(floor[i])));
+                    result.snow_sand_edges += usize::from((floor[i] == SNOW as u8 && sand(floor[j]))
+                        || (floor[j] == SNOW as u8 && sand(floor[i])));
                 }
             }
         }
@@ -244,8 +246,8 @@ fn ecology(
                 }
                 lo = lo.min(h);
                 hi = hi.max(h);
-                air &= blocks[(h as usize + 1) * AREA + i] == AIR
-                    && blocks[(h as usize + 2) * AREA + i] == AIR;
+                air &= blocks[(h as usize + 1) * AREA + i] == AIR as u8
+                    && blocks[(h as usize + 2) * AREA + i] == AIR as u8;
             }
             if hi - lo <= 1 {
                 result.flat_sites += 1;
@@ -260,7 +262,7 @@ fn fixture_meta() -> SaveMeta {
     SaveMeta {
         player_pos: math::Vec3::new(265.25, 108.0, 795.5),
         yaw: 1.25, pitch: -0.25, flying: true, hour: 5.5, time_frozen: true,
-        page: 2, slot: 3, mined: 11, placed: 23, play_seconds: 61.25,
+        __HOTBAR__ slot: 3, mined: 11, placed: 23, play_seconds: 61.25,
     }
 }
 
@@ -294,18 +296,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut wet = vec![0u8; AREA];
     let mut herb_y = vec![0u8; AREA];
     let mut occupied_top = 0;
+    let (mut caps, mut ice_spires, mut crystals, mut unsupported) = (0usize,0usize,0usize,0usize);
     let natural = std::array::from_fn::<_, 256, _>(|b| !non_ground(b as u8));
     let is_herb = std::array::from_fn::<_, 256, _>(|b| herb(b as u8));
     for (y, layer) in world.blocks_raw().chunks_exact(AREA).enumerate() {
         for (i, &b) in layer.iter().enumerate() {
-            if b != AIR { occupied_top = y; }
+            if b != AIR as u8 { occupied_top = y; }
             if natural[b as usize] { ground[i] = y as u8; }
-            if matches!(b, WATER | ICE) { wet[i] = y as u8; }
+            if b == AMETHYST_BLOCK as u8 { crystals+=1; }
+            if y>SEA_LEVEL as usize && matches!(b as FieldId, SMOOTH_BASALT | SNOW) {
+                let below = world.blocks_raw()[(y-1)*AREA+i] as FieldId;
+                caps+=usize::from(b == SMOOTH_BASALT as u8 && below == BASALT);
+                ice_spires+=usize::from(b == SNOW as u8 && below == ICE);
+            }
+            if matches!(b as FieldId, SHORT_GRASS..=DEAD_BUSH) &&
+                (y==0 || !is_solid(world.blocks_raw()[(y-1)*AREA+i] as FieldId)) {unsupported+=1;}
+            let river_ice = b == ICE as u8 && (y + 1 == WORLD_Y ||
+                !matches!(world.blocks_raw()[(y + 1) * AREA + i] as FieldId, ICE | SNOW));
+            if b == WATER as u8 || river_ice { wet[i] = y as u8; }
             if is_herb[b as usize] { herb_y[i] = y as u8; }
         }
     }
-    // Natural water/ice all comes from the surface column filler; the cave
-    // pass only removes blocks. Keep water below decorative overhangs so
+    // Ignore snow-capped ice fields, but keep water below overhangs so
     // an overlying boulder does not falsely split an entire basin.
     let dry: Vec<_> = ground.iter().zip(&wet).map(|(&h, &w)| w == 0 && h >= SEA_LEVEL as u8).collect();
     let sea_connected = coast_reachable(&wet);
@@ -313,7 +325,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut surface = BufWriter::new(std::fs::File::create(Path::new(&args[2]).with_extension("surface"))?);
     for (i, &[bed, biome]) in columns.iter().enumerate() {
         let block = world.blocks_raw()[bed as usize * AREA + i];
-        surface.write_all(&[bed, biome, u8::from(block == SNOW), wet[i]])?;
+        surface.write_all(&[bed, biome, u8::from(block == SNOW as u8), wet[i]])?;
     }
     surface.flush()?;
     let mut histogram = [0usize; WORLD_Y];
@@ -345,7 +357,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let (cx, cz) = (x + STRIDE / 2, z + STRIDE / 2);
             let i = cz * WORLD_X + cx;
             let mut biome = columns[i][1];
-            if biome == BIOME_OCEAN && wet[i] != 0 && world.blocks_raw()[wet[i] as usize * AREA + i] == ICE {
+            if biome == BIOME_OCEAN && wet[i] != 0 && world.blocks_raw()[wet[i] as usize * AREA + i] == ICE as u8 {
                 biome = BIOME_FROZEN_OCEAN;
             }
             biomes[biome as usize] += 1;
@@ -375,7 +387,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&args[2], samples)?;
     let spawn = world.find_spawn().pos;
     let (x, y, z) = (spawn.x.floor() as i32, spawn.y.floor() as i32, spawn.z.floor() as i32);
-    let passable = |dy| !world.solid_for_collision(x, y + dy, z)
+    let passable = |dy| !is_solid(world.get(x, y + dy, z))
         && world.get(x, y + dy, z) != WATER;
     let safe_spawn = y > SEA_LEVEL + 1 && is_solid(world.get(x, y - 1, z)) && passable(0) && passable(1);
     let dry_neighbours = neighbours(z as usize * WORLD_X + x as usize)
@@ -391,6 +403,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!(concat!(
         "{{\"seed\":{},\"generation_ms\":{:.2},\"fingerprint\":\"{:08x}\",\"fixture_hash\":\"{:08x}\",",
+        "\"basalt_caps\":{},\"ice_spires\":{},\"crystals\":{},\"unsupported\":{},",
         "\"map_size\":[{},{}],\"columns\":{},\"land\":{},\"largest_land\":{},",
         "\"p90_land_y\":{},\"ground_peak\":{},\"occupied_peak\":{},\"flat_land\":{},",
         "\"elevated_wet\":{},\"elevated_wet_to_boundary\":{},\"steep_wet_links\":{},",
@@ -400,14 +413,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "\"soil_sites\":{},\"short_grass\":{},\"herbs\":{},\"herbs_in_wet\":{},\"herbs_on_rock\":{},",
         "\"flat_sites\":{},\"empty_flat_sites\":{},\"elevated_beds\":{:?},\"marine_shallows\":{:?},\"marine_deep\":{:?},",
         "\"paired_sand_gravel\":{},\"same_sand_gravel\":{},\"cover_by_biome\":{:?}}}"
-    ), seed, ms, fp, fixture_hash, width, height, AREA, dry_count, largest_land(&dry),
+    ), seed, ms, fp, fixture_hash, caps, ice_spires, crystals, unsupported, width, height, AREA, dry_count, largest_land(&dry),
         p90, ground.iter().max().unwrap_or(&0), occupied_top, flat, fresh, fresh_connected,
-        steep_wet_links, &biomes[..=BIOME_TAIGA as usize], x, y, z, safe_spawn, dry_neighbours,
+        steep_wet_links, &biomes[..16], x, y, z, safe_spawn, dry_neighbours,
         eco.comparable_edges, eco.hard_climate_edges, eco.snow_hot_edges,
         eco.all_snow_hot_edges, eco.snow_sand_edges, eco.snow_front, eco.soil_sites,
         eco.short_grass, eco.herbs, eco.herbs_in_wet, eco.herbs_on_rock, eco.flat_sites,
         eco.empty_flat_sites, eco.elevated_beds, eco.marine_shallows, eco.marine_deep,
-        eco.paired_sand_gravel, eco.same_sand_gravel, &eco.cover_by_biome[..BIOMES_COUNT]);
+        eco.paired_sand_gravel, eco.same_sand_gravel, &eco.cover_by_biome);
     Ok(())
 }
 """
@@ -419,15 +432,16 @@ BIOMES = (
     ("荒漠", "#d88750"), ("青野", "#9eaf63"), ("林海", "#3f775d"),
     ("雪岭", "#d6e4e6"), ("云峰", "#a58b78"), ("河谷", "#55c5c6"),
     ("稀树草原", "#c6ab55"), ("雨林", "#285b4a"), ("沼泽", "#708a65"),
-    ("针叶林", "#526679"),
+    ("针叶林", "#526679"), ("赤陶台地", "#a34f38"),
+    ("白桦林", "#87a962"), ("红树林", "#335952"),
 )
 RELIEF = ((22, (174, 174, 125)), (35, (100, 143, 101)), (58, (126, 147, 115)),
           (79, (155, 137, 111)), (93, (211, 198, 168)), (115, (244, 241, 230)))
 
 
 def relevant(path):
-    return (path in {"src/block.rs", "src/math.rs", "src/parallel.rs"}
-            or (path.startswith(("src/world/", "src/block/")) and path.endswith(".rs")))
+    return (path in {"src/block.rs", "src/math.rs", "src/parallel.rs", "src/geometry.rs"}
+            or (path.startswith(("src/world/", "src/block/", "src/geometry/")) and path.endswith(".rs")))
 
 
 def git(*args):
@@ -460,6 +474,18 @@ def instrument_generation(sources):
             "        let _ = QA_CAPTURE.with(|slot| slot.replace(Some((qa_white, qa_surfaces))));",
         ),
     )
+    if "mod watershed;" in value:
+        anchor = "let water = watershed::carve(seed, &mut bed, divide.swapped);"
+        additions = (
+            (anchor, "let qa_white = bed.clone();\n    " + anchor),
+            ("-> (Vec<f32>, Vec<u8>) {", "-> (Vec<f32>, Vec<u8>, Vec<f32>) {"),
+            ("(bed, water)\n", "(bed, water, qa_white)\n"),
+            ("let (bed, water) = relief", "let (bed, water, qa_white) = relief"),
+            ("woodland::grow(&mut blocks, &sites, seed, &pool);",
+             "woodland::grow(&mut blocks, &sites, seed, &pool);\n"
+             "        let qa_surfaces = sites.iter().map(|s| [s.y, s.region]).collect();\n"
+             "        let _ = QA_CAPTURE.with(|slot| slot.replace(Some((qa_white, qa_surfaces))));"),
+        )
     for anchor, replacement in additions:
         if value.count(anchor) != 1:
             raise RuntimeError(f"The generation probe hook needs updating: {anchor}")
@@ -486,7 +512,7 @@ def build(snapshot, commit):
             sources = {name: archive.read(name) for name in archive.namelist() if relevant(name)}
     else:
         paths = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-                    "src/world", "src/block", "src/block.rs", "src/math.rs", "src/parallel.rs")
+                    "src/world", "src/block", "src/block.rs", "src/math.rs", "src/parallel.rs", "src/geometry", "src/geometry.rs")
         sources = {}
         for name in sorted(set(paths.decode().split("\0"))):
             path = ROOT / name
@@ -500,7 +526,15 @@ def build(snapshot, commit):
         location.parent.mkdir(exist_ok=True, parents=True)
         location.write_bytes(body)
     entry = snapshot / "src" / "main.rs"
-    entry.write_text(PROBE, encoding="utf-8")
+    # v4 records a preset palette page. v5 migrates to a blank creative
+    # hotbar, retaining the selected slot and the rest of the metadata.
+    wide_ids = b"pub type BlockId" in sources["src/block.rs"]
+    hotbar = b"pub hotbar:" in sources["src/world/mod.rs"]
+    probe = PROBE.replace("__FIELD_ID__", "BlockId" if wide_ids else "u8")
+    probe = probe.replace("__HOTBAR__", "hotbar: [None; 9]," if hotbar else "page: 2,")
+    if "src/geometry.rs" in sources:
+        probe = probe.replace("mod world;", "mod world;\nmod geometry;")
+    entry.write_text(probe, encoding="utf-8")
     rust_temp = snapshot / "rust-temp"
     rust_temp.mkdir()
     env = {**os.environ, **dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(rust_temp))}
@@ -756,6 +790,9 @@ th,td{padding:.35em .9em;border-bottom:1px solid #334350} .key{display:flex;flex
     if fixture_result:
         parts.append(f"<p>旧版测试存档（含玩家编辑和状态）：新版读取后指纹一致 <code>{escape(fixture_result)}</code>。</p>")
     rows = (
+        ("生成耗时（含采样探针，毫秒）", lambda m: f"{m['generation_ms']:.1f}"),
+        ("海面以上玄武岩柱顶 / 覆雪冰坡列", lambda m: f'{m["basalt_caps"]:,} / {m["ice_spires"]:,}'),
+        ("紫水晶块 / 悬空地被", lambda m: f'{m["crystals"]:,} / {m["unsupported"]:,}'),
         ("旱地占比", lambda m: percentage(m["land"], m["columns"])),
         ("最大连续旱地 / 旱地", lambda m: percentage(m["largest_land"], m["land"])),
         ("近乎平坦 / 旱地", lambda m: percentage(m["flat_land"], m["land"])),

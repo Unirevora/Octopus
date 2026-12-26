@@ -39,6 +39,7 @@ Windows 原生默认启动文件是 `target\cargo\release\octopus.exe`。Linux/m
 
 ```powershell
 python tools/artifacts.py capture --run first-smoke --scene play --scene inventory --scene command
+python tools/artifacts.py capture --run building --scene stairs --scene fixtures
 python tools/artifacts.py capture --run lighting --scene dawn --scene sunset --scene night
 ```
 
@@ -63,4 +64,6 @@ python tools/artifacts.py package
 
 需要查看所有标准路径时运行 `python tools/artifacts.py paths`。这个命令只打印路径，不创建、移动或删除文件。
 
-正式发布需另行审核版本号、更新日志和兼容性，并明确选择要上传的 ZIP。仓库的脚本只创建文件，CI 只做构建和打包验证，不打 tag、不发 Release。
+准备正式发布时先核对 Cargo 版本、更新日志和存档兼容性，再运行 `python tools/artifacts.py package --release`。产物目录仍按校验和区分，目录内的 `octopus-<版本>-windows-<架构>.zip` 与对应的 `.zip.sha256` 可直接作为 Release 附件，两者的文件名相互匹配。
+
+两种打包方式都只创建本地文件。CI 验证构建和打包，不创建标签或发布 Release。私有材质构建和个人存档均不进入分发包。

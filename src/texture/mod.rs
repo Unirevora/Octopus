@@ -1,7 +1,6 @@
-use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use crate::math::{smoothstep, Vec3};
+use crate::math::Vec3;
 use crate::texture_pack::TexturePack;
 
 pub use crate::block::BLOCK_COUNT as COUNT;
@@ -9,6 +8,9 @@ pub use crate::block::*;
 
 #[cfg(any(test, not(octopus_private_minecraft)))]
 mod procedural;
+
+mod mip;
+pub use mip::filtered;
 
 static TEXTURE_PACK: OnceLock<TexturePack> = OnceLock::new();
 
@@ -19,7 +21,7 @@ pub fn install_pack(pack: TexturePack) -> Result<(), String> {
 }
 
 #[inline]
-fn pack_has_block(block: u8) -> bool {
+fn pack_has_block(block: BlockId) -> bool {
     TEXTURE_PACK.get().is_some_and(|pack| pack.has_block(block))
 }
 
@@ -48,10 +50,43 @@ fn quantize_uv(face: FaceInfo, u: f32, v: f32) -> (usize, usize) {
     (tx, ty)
 }
 
+// World UVs use +X on Z faces and +Z on X faces. Keep the handle opposite
+// the hinge when rotating a panel, for both pack and procedural textures.
+fn panel_uv(id: BlockId, face: FaceInfo, x: usize, y: usize) -> (usize, usize) {
+    let bits = state(id);
+    let dir = bits & 3;
+    match shape(id) {
+        Shape::Door => {
+            let reverse = if bits & 4 != 0 {
+                matches!(dir, 1 | 2)
+            } else {
+                (dir >= 2) ^ (bits & 16 != 0)
+            };
+            (if reverse { 15 - x } else { x }, y)
+        }
+        Shape::Trapdoor if bits & 4 != 0 => (
+            if dir >= 2 { 15 - x } else { x },
+            if bits & 8 == 0 { 15 - y } else { y },
+        ),
+        Shape::Trapdoor if face.axis == 1 => match dir {
+            1 => (y, 15 - x),
+            2 => (15 - x, 15 - y),
+            3 => (15 - y, x),
+            _ => (x, y),
+        },
+        _ => (x, y),
+    }
+}
+
 /// Samples a 16x16 texel from the active material source. `u` and `v` are clamped to
 /// `[0, 1]`; on side faces `v = 1` is the top edge of the block.
-pub fn sample(block: u8, face: FaceInfo, u: f32, v: f32, bx: i32, by: i32, bz: i32) -> Texel {
+pub fn sample(block: BlockId, face: FaceInfo, u: f32, v: f32, bx: i32, by: i32, bz: i32) -> Texel {
     let (tx, ty) = quantize_uv(face, u, v);
+    let (tx, ty) = if state(block) != 0 {
+        panel_uv(block, face, tx, ty)
+    } else {
+        (tx, ty)
+    };
     if let Some(texel) = TEXTURE_PACK
         .get()
         .and_then(|pack| pack.sample(block, face, tx, ty))
@@ -62,12 +97,12 @@ pub fn sample(block: u8, face: FaceInfo, u: f32, v: f32, bx: i32, by: i32, bz: i
 }
 
 #[cfg(any(test, not(octopus_private_minecraft)))]
-fn miss(block: u8, face: FaceInfo, x: usize, y: usize, pos: (i32, i32, i32)) -> Texel {
+fn miss(block: BlockId, face: FaceInfo, x: usize, y: usize, pos: (i32, i32, i32)) -> Texel {
     procedural::texel(block, face, x, y, pos)
 }
 
 #[cfg(all(not(test), octopus_private_minecraft))]
-fn miss(block: u8, _: FaceInfo, _: usize, _: usize, _: (i32, i32, i32)) -> Texel {
+fn miss(block: BlockId, _: FaceInfo, _: usize, _: usize, _: (i32, i32, i32)) -> Texel {
     // All visual IDs have bound faces before private startup proceeds.
     Texel {
         color: missing_color(block),
@@ -76,7 +111,7 @@ fn miss(block: u8, _: FaceInfo, _: usize, _: usize, _: (i32, i32, i32)) -> Texel
 }
 
 #[cfg(all(not(test), octopus_private_minecraft))]
-fn missing_color(block: u8) -> Vec3 {
+fn missing_color(block: BlockId) -> Vec3 {
     if block == AIR {
         Vec3::ZERO
     } else {
@@ -84,23 +119,11 @@ fn missing_color(block: u8) -> Vec3 {
     }
 }
 
-/// Representative sRGB color for inventory use, particles and UI accents.
-#[allow(dead_code)]
-pub fn average_color(block: u8) -> Vec3 {
-    if block != AIR && block < COUNT && pack_has_block(block) {
-        return preview_mean(block);
-    }
-    #[cfg(any(test, not(octopus_private_minecraft)))]
-    {
-        procedural::swatch(block)
-    }
-    #[cfg(all(not(test), octopus_private_minecraft))]
-    {
-        missing_color(block)
-    }
-}
+#[cfg(test)]
+use procedural::swatch as average_color;
 
-fn preview_mean(block: u8) -> Vec3 {
+#[cfg(test)]
+fn preview_mean(block: BlockId) -> Vec3 {
     let tile = preview_tile(block);
     let mut sum = Vec3::ZERO;
     for row in tile {
@@ -112,7 +135,7 @@ fn preview_mean(block: u8) -> Vec3 {
 }
 
 /// Four-pixel (TL, TR, BL, BR) sRGB inventory icon.
-fn sampled_icon_pixels(block: u8) -> [Vec3; 4] {
+fn sampled_icon_pixels(block: BlockId) -> [Vec3; 4] {
     let face = FaceInfo {
         axis: 2,
         neg: false,
@@ -164,7 +187,7 @@ fn sampled_icon_pixels(block: u8) -> [Vec3; 4] {
     out
 }
 
-fn cutout_icon_pixels(block: u8) -> [Vec3; 4] {
+fn cutout_icon_pixels(block: BlockId) -> [Vec3; 4] {
     let face = FaceInfo {
         axis: 2,
         neg: false,
@@ -210,7 +233,13 @@ fn cutout_icon_pixels(block: u8) -> [Vec3; 4] {
     out
 }
 
-pub fn icon_pixels(block: u8) -> [Vec3; 4] {
+pub fn icon_pixels(block: BlockId) -> [Vec3; 4] {
+    let block = canonical(block);
+    if matches!(shape(block), Shape::Door | Shape::Trapdoor)
+        || (shape(block) == Shape::Pane && !is_glass(block))
+    {
+        return cutout_icon_pixels(block);
+    }
     if matches!(block, JUNGLE_LEAVES | ACACIA_LEAVES | DARK_OAK_LEAVES)
         || is_environment_plant(block)
     {
@@ -229,141 +258,8 @@ pub fn icon_pixels(block: u8) -> [Vec3; 4] {
     }
 }
 
-// Distant surfaces share a representative texture per material and face.
-// Each 4x4 cell stores the mean of 16 source texels, weighted by coverage.
-#[derive(Clone, Copy)]
-struct MipTile {
-    cells: [Texel; 16],
-    mean: Texel,
-}
-
-impl MipTile {
-    fn build(block: u8, face: FaceInfo, pos: (i32, i32, i32)) -> Self {
-        let empty = Texel {
-            color: Vec3::ZERO,
-            alpha: 0.0,
-        };
-        let mut cells = [empty; 16];
-        let mut mean = empty;
-        for y in 0..16 {
-            for x in 0..16 {
-                let t = sample(
-                    block,
-                    face,
-                    (x as f32 + 0.5) / 16.0,
-                    (y as f32 + 0.5) / 16.0,
-                    pos.0,
-                    pos.1,
-                    pos.2,
-                );
-                let cell = &mut cells[y / 4 * 4 + x / 4];
-                cell.color += t.color * t.alpha;
-                cell.alpha += t.alpha;
-                mean.color += t.color * t.alpha;
-                mean.alpha += t.alpha;
-            }
-        }
-        for cell in &mut cells {
-            cell.color = cell.color / cell.alpha.max(0.0001);
-            cell.alpha /= 16.0;
-        }
-        mean.color = mean.color / mean.alpha.max(0.0001);
-        mean.alpha /= 256.0;
-        Self { cells, mean }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct PositionalMipEntry {
-    key: (u8, FaceInfo, i32, i32, i32),
-    tile: MipTile,
-}
-
-struct PositionalMipCache {
-    slots: [Option<PositionalMipEntry>; 8],
-    cursor: usize,
-}
-
-impl PositionalMipCache {
-    const fn new() -> Self {
-        Self {
-            slots: [None; 8],
-            cursor: 0,
-        }
-    }
-
-    fn get_or_build(&mut self, block: u8, face: FaceInfo, pos: (i32, i32, i32)) -> MipTile {
-        let key = (block, face, pos.0, pos.1, pos.2);
-        if let Some(entry) = self.slots.iter().flatten().find(|entry| entry.key == key) {
-            return entry.tile;
-        }
-        let tile = MipTile::build(block, face, pos);
-        self.slots[self.cursor] = Some(PositionalMipEntry { key, tile });
-        self.cursor = (self.cursor + 1) % self.slots.len();
-        tile
-    }
-}
-
-thread_local! {
-    static POSITIONAL_MIPS: RefCell<PositionalMipCache> =
-        const { RefCell::new(PositionalMipCache::new()) };
-}
-impl Texel {
-    fn blend(self, other: Self, weight: f32) -> Self {
-        let alpha = self.alpha + (other.alpha - self.alpha) * weight;
-        Self {
-            color: self
-                .color
-                .lerp(other.color, other.alpha * weight / alpha.max(0.0001)),
-            alpha,
-        }
-    }
-}
-
-pub fn filtered(
-    block: u8,
-    face: FaceInfo,
-    uv: (f32, f32),
-    pos: (i32, i32, i32),
-    footprint: f32,
-) -> Texel {
-    use std::sync::OnceLock;
-    static PACK_CACHE: [OnceLock<MipTile>; COUNT as usize * 6] =
-        [const { OnceLock::new() }; COUNT as usize * 6];
-    let (u, v) = uv;
-    let fine = || sample(block, face, u, v, pos.0, pos.1, pos.2);
-    if footprint <= 1.0 {
-        return fine();
-    }
-    // Resource-pack texels are position-independent. Procedural fallback
-    // textures seed each block by world position, so a global MIP would make
-    // a moving camera use the texture of (0,0,0). Keep a tiny bounded,
-    // thread-local cache for positional fallback MIPs.
-    let tile = if pack_has_block(block) {
-        let idx = block as usize * 6 + face.axis as usize * 2 + face.neg as usize;
-        *PACK_CACHE[idx].get_or_init(|| MipTile::build(block, face, (0, 0, 0)))
-    } else {
-        POSITIONAL_MIPS.with(|cache| cache.borrow_mut().get_or_build(block, face, pos))
-    };
-    if footprint >= 10.0 {
-        return tile.mean;
-    }
-    let x = (u * 4.0 - 0.5).clamp(0.0, 3.0);
-    let y = (v * 4.0 - 0.5).clamp(0.0, 3.0);
-    let i = x as usize;
-    let row =
-        |j: usize| tile.cells[4 * j + i].blend(tile.cells[4 * j + (i + 1).min(3)], x - i as f32);
-    let j = y as usize;
-    let coarse = row(j).blend(row((j + 1).min(3)), y - j as f32);
-    if footprint < 3.5 {
-        fine().blend(coarse, smoothstep(1.0, 3.5, footprint))
-    } else {
-        coarse.blend(tile.mean, smoothstep(3.5, 10.0, footprint))
-    }
-}
-
-/// A real 16x16 front-face sample of the block, suitable for UI decoration.
-pub fn preview_tile(block: u8) -> [[Vec3; 16]; 16] {
+#[cfg(test)]
+fn preview_tile(block: BlockId) -> [[Vec3; 16]; 16] {
     let face = FaceInfo {
         axis: 2,
         neg: false,

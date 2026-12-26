@@ -2,7 +2,7 @@ use std::any::Any;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle, ThreadId};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 /// Type-erased closure entry point stored in `Shared` for the duration of one job.
@@ -37,7 +37,10 @@ pub struct WorkerPool {
     shared: Arc<Shared>,
     workers: Vec<JoinHandle<()>>,
     total: usize,
-    creator: ThreadId,
+    // Each generation borrows one stack closure until the barrier completes.
+    // Sharing this pool between submitters could overwrite that live pointer.
+    // Cell makes the handle Send but not Sync, while Shared stays thread-safe.
+    submitter: std::cell::Cell<thread::ThreadId>,
 }
 
 // How many pause/spin iterations a worker busy-waits for the next job before
@@ -79,7 +82,7 @@ impl WorkerPool {
             shared,
             workers,
             total,
-            creator: thread::current().id(),
+            submitter: std::cell::Cell::new(thread::current().id()),
         }
     }
 
@@ -100,7 +103,7 @@ impl WorkerPool {
             return;
         }
         let current = thread::current();
-        if current.id() != self.creator {
+        if self.submitter.replace(current.id()) != current.id() {
             let mut park = self.shared.park.lock().unwrap_or_else(|e| e.into_inner());
             park.main_thread = current;
         }

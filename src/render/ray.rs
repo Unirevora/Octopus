@@ -23,7 +23,7 @@ pub(super) fn wave_normal(p: Vec3, time: f32) -> Vec3 {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn shade_surface(
     env: &TraceEnv,
-    block: u8,
+    block: BlockId,
     bx: i32,
     by: i32,
     bz: i32,
@@ -68,7 +68,7 @@ pub(super) fn shade_surface(
         let back = (-normal.dot(light_dir)).max(0.0);
         if back > 0.0 {
             let light_origin = LightOrigin::new(hit_pos + light_dir * 0.01);
-            let through = light_visibility(env.grids, &light_origin, &env.key_ray, 48.0);
+            let through = light_visibility(env.world, env.grids, &light_origin, &env.key_ray, 48.0);
             lit += tex_lin.mul_elem(env.sky.key_color) * (back * through * 1.35);
         }
     }
@@ -212,7 +212,7 @@ pub(super) fn intersect_plant_plane(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn trace_plant_planes(
     env: &TraceEnv,
-    block: u8,
+    block: BlockId,
     bx: i32,
     by: i32,
     bz: i32,
@@ -366,7 +366,7 @@ pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, 
         i32::MAX
     };
     loop {
-        let block = if (y as u32) < crate::world::WORLD_Y as u32 {
+        let mut block = if (y as u32) < crate::world::WORLD_Y as u32 {
             if ((x as u32) | (z as u32)) < crate::world::WORLD_X as u32 {
                 let index = cell as usize;
                 // SAFETY: x, z and y were range-checked just above, so `index`
@@ -378,7 +378,8 @@ pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, 
                 } else {
                     // SAFETY: `index` is in bounds as established above, and
                     // `blocks` is the full dense world block buffer.
-                    unsafe { *blocks.get_unchecked(index) }
+                    env.world
+                        .resolve_block(index, unsafe { *blocks.get_unchecked(index) })
                 }
             } else if y <= crate::world::SEA_LEVEL {
                 WATER
@@ -390,6 +391,18 @@ pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, 
         } else {
             AIR
         };
+        // DDA only identifies a candidate cell. A ray may still pass
+        // through an empty half, an open gate, or a gap between rails.
+        if block >= SHAPE_START {
+            let local = origin - Vec3::new(x as f32, y as f32, z as f32);
+            if let Some(hit) = model_surface(env.world, (x, y, z), block, local, dir, max_dist) {
+                t = hit.dist;
+                entry_axis = hit.axis;
+                entry_sign = hit.sign;
+            } else {
+                block = AIR;
+            }
+        }
         let boundary = depth == 0
             && entry_axis != 3
             && ((!underwater && block == WATER) || (underwater && block == AIR));
@@ -432,9 +445,10 @@ pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, 
                 };
                 let texel = texture::filtered(block, face, uv, (x, y, z), footprint);
                 let glass = block == ICE || is_glass(block);
-                let alpha = if glass || (leaves && footprint > 1.0) {
+                let cutout = matches!(shape(block), Shape::Door | Shape::Trapdoor | Shape::Pane);
+                let alpha = if glass || ((leaves || cutout) && footprint > 1.0) {
                     texel.alpha.clamp(0.0, 1.0)
-                } else if leaves && texel.alpha < 0.5 {
+                } else if (leaves || cutout) && texel.alpha < 0.5 {
                     0.0
                 } else {
                     1.0
@@ -471,6 +485,7 @@ pub(super) fn trace_ray(env: &TraceEnv, origin: Vec3, dir: Vec3, max_dist: f32, 
                                 + 0.58
                                     * gain
                                     * light_visibility(
+                                        env.world,
                                         env.grids,
                                         &LightOrigin::new(hit_pos + normal * 0.01),
                                         &env.sun_ray,

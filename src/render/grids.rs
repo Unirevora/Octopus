@@ -65,6 +65,9 @@ pub(super) struct WorldGrids {
     pub(super) tile_tops: Vec<u8>,
     pub(super) shadow_tops: Vec<u8>,
     pub(super) shadow_rise: u16,
+    // ±1 restricts a bound to the forward half-plane of the light on an axis.
+    // Zero admits both signs when the source disc straddles an axis.
+    pub(super) shadow_direction: [i32; 2],
     shadow_scratch: Vec<u16>,
     skyline_key: Option<SkylineKey>,
     pub(super) occupied_tops: Vec<u8>,
@@ -72,6 +75,8 @@ pub(super) struct WorldGrids {
     pub(super) sky_slopes: [[f32; crate::world::WORLD_Y + 1]; 4],
 }
 
+// The fourth two-bit class asks shadow rays to intersect actual geometry.
+pub(super) const LIGHT_SHAPED: u8 = 3;
 pub(super) const TILE_SHIFT: i32 = 2;
 pub(super) const TILE_GRID: usize = crate::world::WORLD_X >> TILE_SHIFT;
 
@@ -88,10 +93,10 @@ fn pack_grid_word(
 ) {
     let id = cells[0];
     if cells == &[id; 64] {
-        *solid = if id == AIR { 0 } else { u64::MAX };
+        *solid = if id == AIR as u8 { 0 } else { u64::MAX };
         let class = LIGHT_CLASSES[id as usize];
         lights.fill(class * 0x55);
-        if id != AIR {
+        if id != AIR as u8 {
             occupied.fill(top);
         }
         if class != LIGHT_TRANSPARENT {
@@ -108,7 +113,7 @@ fn pack_grid_word(
         if u64::from_ne_bytes(*ids) == u64::from_ne_bytes([id; 8]) {
             let class = LIGHT_CLASSES[id as usize];
             light_pairs[g] = [class * 0x55; 2];
-            if id != AIR {
+            if id != AIR as u8 {
                 solid_word |= 0xff << (8 * g);
                 occupied[g] = top;
             }
@@ -120,7 +125,7 @@ fn pack_grid_word(
             let mut classes = 0u16;
             for (i, &block) in ids.iter().enumerate() {
                 let class = LIGHT_CLASSES[block as usize];
-                mask |= u64::from(block != AIR) << i;
+                mask |= u64::from(block != AIR as u8) << i;
                 classes |= u16::from(class) << (2 * i);
                 if class != LIGHT_TRANSPARENT {
                     column_groups[g][i] = top;
@@ -206,6 +211,7 @@ impl WorldGrids {
             tile_tops: Vec::new(),
             shadow_tops: Vec::new(),
             shadow_rise: 0,
+            shadow_direction: [0; 2],
             shadow_scratch: Vec::new(),
             skyline_key: None,
             occupied_tops: Vec::new(),
@@ -225,7 +231,7 @@ impl WorldGrids {
             && key.2 > self.key.2
         {
             if let Some(edits) = world.edits_since(self.key.2) {
-                self.apply_edits(edits);
+                self.apply_edits(edits.iter().copied());
                 self.key = key;
                 return;
             }
@@ -306,11 +312,21 @@ impl WorldGrids {
     // A horizontal tile crossing costs at least "rise" sixteenths of a
     // block in height, measured along the ray's combined X/Z travel.
     // Cache the highest possible blocker after discounting this rise.
+    #[cfg(test)]
     pub(super) fn prepare_shadows(&mut self, rise: u16) {
-        if rise == 0 || self.shadow_rise == rise {
+        self.prepare_directional_shadows(rise, [0; 2]);
+    }
+
+    pub(super) fn prepare_directional_shadows(&mut self, rise: u16, direction: [i32; 2]) {
+        if self.shadow_rise == rise && self.shadow_direction == direction {
             return;
         }
+        self.shadow_direction = direction;
         self.shadow_rise = rise;
+        if rise == 0 {
+            return;
+        }
+        let [dx, dz] = direction;
         self.shadow_scratch.resize(self.tile_tops.len(), 0);
         self.shadow_tops.resize(self.tile_tops.len(), 0);
         // Leave one sixteenth per crossed tile for finite-precision DDA ties.
@@ -323,22 +339,36 @@ impl WorldGrids {
             .iter_mut()
             .zip(self.tile_tops.as_chunks::<TILE_GRID>().0)
         {
-            let mut h = 0u16;
-            for (dst, &top) in row.iter_mut().zip(tops) {
-                h = h.saturating_sub(discount).max(u16::from(top) * 16);
-                *dst = h;
-            }
-            h = 0;
-            for dst in row.iter_mut().rev() {
-                h = h.saturating_sub(discount).max(*dst);
-                *dst = h;
+            if dx > 0 {
+                let mut h = 0u16;
+                for (dst, &top) in row.iter_mut().zip(tops).rev() {
+                    h = h.saturating_sub(discount).max(u16::from(top) * 16);
+                    *dst = h;
+                }
+            } else {
+                let mut h = 0u16;
+                for (dst, &top) in row.iter_mut().zip(tops) {
+                    h = h.saturating_sub(discount).max(u16::from(top) * 16);
+                    *dst = h;
+                }
+                if dx == 0 {
+                    h = 0;
+                    for dst in row.iter_mut().rev() {
+                        h = h.saturating_sub(discount).max(*dst);
+                        *dst = h;
+                    }
+                }
             }
         }
-        for i in TILE_GRID..heights.len() {
-            heights[i] = heights[i].max(heights[i - TILE_GRID].saturating_sub(discount));
+        if dz <= 0 {
+            for i in TILE_GRID..heights.len() {
+                heights[i] = heights[i].max(heights[i - TILE_GRID].saturating_sub(discount));
+            }
         }
-        for i in (0..heights.len() - TILE_GRID).rev() {
-            heights[i] = heights[i].max(heights[i + TILE_GRID].saturating_sub(discount));
+        if dz >= 0 {
+            for i in (0..heights.len() - TILE_GRID).rev() {
+                heights[i] = heights[i].max(heights[i + TILE_GRID].saturating_sub(discount));
+            }
         }
         // The first boundary of EACH axis may be arbitrarily close. Get the
         // envelope of the 3x3 neighbourhood: its distance to a blocker is
@@ -346,6 +376,18 @@ impl WorldGrids {
         // would inflate even the current tile: sky over flat ground would
         // unnecessarily march up to ~17 vertical cells for each sun sample.
         for row in heights.as_chunks_mut::<TILE_GRID>().0 {
+            if dx > 0 {
+                for x in 0..TILE_GRID - 1 {
+                    row[x] = row[x].max(row[x + 1]);
+                }
+                continue;
+            }
+            if dx < 0 {
+                for x in (1..TILE_GRID).rev() {
+                    row[x] = row[x].max(row[x - 1]);
+                }
+                continue;
+            }
             let mut left = row[0];
             for x in 0..TILE_GRID - 1 {
                 let current = row[x];
@@ -362,8 +404,12 @@ impl WorldGrids {
             .iter_mut()
             .enumerate()
         {
-            let up = &rows[z.saturating_sub(1)];
-            let down = &rows[(z + 1).min(TILE_GRID - 1)];
+            let up = &rows[if dz > 0 { z } else { z.saturating_sub(1) }];
+            let down = &rows[if dz < 0 {
+                z
+            } else {
+                (z + 1).min(TILE_GRID - 1)
+            }];
             for x in 0..TILE_GRID {
                 dst[x] = up[x].max(rows[z][x]).max(down[x]).div_ceil(16) as u8;
             }
@@ -426,11 +472,14 @@ impl WorldGrids {
                 }
             }
         });
+        // Byte 255 represents all extended IDs in the dense scan. Resolve
+        // sparse models after packing, using the same path as live edits.
+        self.apply_edits(world.shaped_cells());
         self.key = key;
     }
 
-    fn apply_edits(&mut self, edits: &[(u32, u8)]) {
-        for &(cell, id) in edits {
+    fn apply_edits(&mut self, edits: impl Iterator<Item = (u32, BlockId)>) {
+        for (cell, id) in edits {
             let at = cell as usize;
             let x = at & X_MASK;
             let z = (at >> Z_STRIDE_SHIFT) & Z_MASK;
@@ -456,7 +505,11 @@ impl WorldGrids {
             }
             let shift = (at & 3) << 1;
             let old_class = (self.light_classes[at >> 2] >> shift) & 3;
-            let new_class = LIGHT_CLASSES[id as usize];
+            let new_class = if id >= SHAPE_START && !is_glass(id) {
+                LIGHT_SHAPED
+            } else {
+                LIGHT_CLASSES[canonical(id) as usize]
+            };
             if old_class == new_class {
                 continue;
             }
@@ -709,11 +762,34 @@ pub(super) fn ambient_occlusion(
     ao_value(levels, u, v)
 }
 
-pub(super) fn foliage(block: u8) -> bool {
+pub(super) fn foliage(block: BlockId) -> bool {
     matches!(
         block,
         LEAVES | PINE_LEAVES | BIRCH_LEAVES | JUNGLE_LEAVES | ACACIA_LEAVES | DARK_OAK_LEAVES
     )
+}
+
+// A crossed pair of metal panels can have a hole in the nearest arm with
+// a visible bar behind it. Reject cutout texels before choosing the nearest
+// hit, for both primary rays and light rays.
+pub(super) fn model_surface(
+    world: &World,
+    cell: (i32, i32, i32),
+    id: BlockId,
+    local: Vec3,
+    dir: Vec3,
+    limit: f32,
+) -> Option<crate::geometry::Surface> {
+    let (x, y, z) = cell;
+    let parts = crate::geometry::visual_boxes(world, x, y, z, id);
+    if shape(id) == Shape::Pane && !is_glass(id) {
+        parts.intersect_where(local, dir, limit, |hit| {
+            let (face, u, v) = hit_face(hit.axis, hit.sign, local + dir * hit.dist, 0, 0, 0);
+            texture::sample(id, face, u, v, x, y, z).alpha >= 0.5
+        })
+    } else {
+        parts.intersect(local, dir, limit)
+    }
 }
 
 #[cfg(test)]
@@ -733,17 +809,17 @@ mod performance_grid_tests {
                 2 => WATER,
                 3 => LEAVES,
                 4 => [LEAVES, GLASS, AIR, SHORT_GRASS, STONE, WATER, AIR, GRASS][i / 8],
-                5..=8 => ((layer - 5) * 64 + i) as u8,
+                5..=8 => ((layer - 5) * 64 + i) as BlockId,
                 _ => [AIR, WATER, STONE, GLASS, LEAVES, SHORT_GRASS, AIR]
                     [(7 * layer + 5 * i + i / 8) % 7],
-            });
+            } as u8);
             // Buffers may have a previous world's bits when capacities are reused.
             let mut solid = u64::MAX;
             let mut lights = [255u8; 16];
             let (mut expected_solid, mut expected_lights) = (0u64, [0u8; 16]);
             let top = layer as u8 + 4;
             for (i, &block) in cells.iter().enumerate() {
-                if block != AIR {
+                if block != AIR as u8 {
                     expected_solid |= 1 << i;
                     expected_occupied[i / 8] = top;
                 }

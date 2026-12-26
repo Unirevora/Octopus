@@ -2,7 +2,8 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use crate::block::{is_valid_id, PALETTE_PAGES};
+use super::{SaveSections, EXTENDED};
+use crate::block::{is_selectable, BlockId, EMPTY_SLOT};
 use crate::math::Vec3;
 
 use super::{SaveMeta, World, SAVE_MAGIC, SAVE_VERSION, WORLD_X, WORLD_Y, WORLD_Z};
@@ -16,7 +17,7 @@ pub(super) fn fnv1a32(bytes: &[u8]) -> u32 {
     hash
 }
 
-fn invalid_data(message: impl Into<String>) -> io::Error {
+pub(super) fn invalid_data(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
@@ -25,9 +26,16 @@ pub fn encode_save_blocks(blocks: &[u8]) -> (u8, Vec<u8>) {
     let mut index = 0usize;
     while index < blocks.len() {
         let value = blocks[index];
-        let mut run = 1usize;
-        while index + run < blocks.len() && blocks[index + run] == value && run < u16::MAX as usize
-        {
+        let limit = (blocks.len() - index).min(u16::MAX as usize);
+        let tail = &blocks[index..index + limit];
+        let mut run = 1;
+        // Air and bedrock span entire rows. Compare these in 32-byte packets.
+        if limit >= 32 && tail[1] == value {
+            while run + 32 <= limit && tail[run..run + 32] == [value; 32] {
+                run += 32;
+            }
+        }
+        while run < limit && tail[run] == value {
             run += 1;
         }
         if out.len() + 3 >= blocks.len() {
@@ -72,14 +80,10 @@ pub fn decode_save_blocks(encoding: u8, payload: &[u8], expected: usize) -> io::
     }
 }
 
-pub fn build_save_file(
-    seed: u64,
-    block_count: usize,
-    encoding: u8,
-    payload: &[u8],
-    meta: &SaveMeta,
-) -> Vec<u8> {
-    let mut data = Vec::with_capacity(payload.len() + 160);
+pub fn build_save_file(seed: u64, sections: &SaveSections, meta: &SaveMeta) -> Vec<u8> {
+    let block_count = WORLD_X * WORLD_Y * WORLD_Z;
+    let size = sections.size();
+    let mut data = Vec::with_capacity(size + 160);
     data.extend_from_slice(SAVE_MAGIC);
     data.extend_from_slice(&SAVE_VERSION.to_le_bytes());
     data.extend_from_slice(&seed.to_le_bytes());
@@ -87,9 +91,9 @@ pub fn build_save_file(
     data.extend_from_slice(&(WORLD_Y as u32).to_le_bytes());
     data.extend_from_slice(&(WORLD_Z as u32).to_le_bytes());
     data.extend_from_slice(&(block_count as u32).to_le_bytes());
-    data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    data.push(encoding);
-    data.extend_from_slice(payload);
+    data.extend_from_slice(&(size as u32).to_le_bytes());
+    data.push(2); // v5 segmented payload
+    sections.append_to(&mut data);
     data.extend_from_slice(&meta.player_pos.x.to_le_bytes());
     data.extend_from_slice(&meta.player_pos.y.to_le_bytes());
     data.extend_from_slice(&meta.player_pos.z.to_le_bytes());
@@ -98,7 +102,9 @@ pub fn build_save_file(
     data.push(meta.flying as u8);
     data.extend_from_slice(&meta.hour.to_le_bytes());
     data.push(meta.time_frozen as u8);
-    data.push(meta.page as u8);
+    for id in meta.hotbar {
+        data.extend_from_slice(&id.unwrap_or(EMPTY_SLOT).to_le_bytes());
+    }
     data.push(meta.slot as u8);
     data.extend_from_slice(&meta.mined.to_le_bytes());
     data.extend_from_slice(&meta.placed.to_le_bytes());
@@ -119,8 +125,8 @@ pub fn write_save_file_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 
 #[allow(dead_code)]
 pub fn save_world(path: &Path, world: &World, meta: &SaveMeta) -> io::Result<()> {
-    let (encoding, payload) = encode_save_blocks(&world.blocks);
-    let data = build_save_file(world.seed, world.blocks.len(), encoding, &payload, meta);
+    let sections = SaveSections::new(&world.blocks, &world.extended, world.encode_climate())?;
+    let data = build_save_file(world.seed, &sections, meta);
     write_save_file_atomic(path, &data)
 }
 
@@ -158,11 +164,18 @@ pub(crate) fn replace_file(
 }
 
 pub fn load_world(path: &Path) -> io::Result<(World, SaveMeta)> {
+    load_world_versioned(path).map(|(world, meta, _)| (world, meta))
+}
+
+pub fn load_world_versioned(path: &Path) -> io::Result<(World, SaveMeta, u16)> {
     let file = File::open(path)?;
-    // Saves choose raw encoding when RLE would be larger, so payload never
-    // exceeds the block buffer; leave a small allowance for metadata.
-    const MAX_SIZE: u64 = (WORLD_X * WORLD_Y * WORLD_Z + 4096) as u64;
-    let mut data = Vec::new();
+    // Raw bytes, an optional u16 per cell, segment lengths and metadata.
+    const MAX_SIZE: u64 = (3 * WORLD_X * WORLD_Y * WORLD_Z + 1024 * 1024) as u64;
+    let size = file.metadata()?.len();
+    if size > MAX_SIZE {
+        return Err(invalid_data("存档过大"));
+    }
+    let mut data = Vec::with_capacity(size as usize);
     file.take(MAX_SIZE + 1).read_to_end(&mut data)?;
     if data.len() as u64 > MAX_SIZE {
         return Err(invalid_data("存档过大"));
@@ -179,9 +192,9 @@ pub fn load_world(path: &Path) -> io::Result<(World, SaveMeta)> {
         return Err(invalid_data("不是 OCTOPUS 存档"));
     }
     let version = u16::from_le_bytes(data[4..6].try_into().unwrap());
-    if version != SAVE_VERSION {
+    if !matches!(version, 4 | SAVE_VERSION) {
         return Err(invalid_data(format!(
-            "不支持的存档版本 {version}（当前仅支持 v{SAVE_VERSION}，旧版存档不再迁移）"
+            "不支持的存档版本 {version}（支持 v4 和 v{SAVE_VERSION}，更旧版本不再迁移）"
         )));
     }
 
@@ -223,10 +236,6 @@ pub fn load_world(path: &Path) -> io::Result<(World, SaveMeta)> {
     let encoded_len = read_u32(&mut cursor)? as usize;
     let encoding = take(&mut cursor, 1)?[0];
     let payload = take(&mut cursor, encoded_len)?;
-    let blocks = decode_save_blocks(encoding, payload, block_len)?;
-    if blocks.iter().any(|id| !is_valid_id(*id)) {
-        return Err(invalid_data("存档包含未知方块"));
-    }
     let px = read_f32(&mut cursor)?;
     let py = read_f32(&mut cursor)?;
     let pz = read_f32(&mut cursor)?;
@@ -235,7 +244,23 @@ pub fn load_world(path: &Path) -> io::Result<(World, SaveMeta)> {
     let flying = take(&mut cursor, 1)?[0] != 0;
     let hour = read_f32(&mut cursor)?;
     let time_frozen = take(&mut cursor, 1)?[0] != 0;
-    let page = take(&mut cursor, 1)?[0] as usize;
+    let mut hotbar = [None; 9];
+    if version == 4 {
+        // v4 stored a catalogue page, not player-owned slots.
+        if take(&mut cursor, 1)?[0] >= 30 {
+            return Err(invalid_data("旧版材料页无效"));
+        }
+    } else {
+        for item in &mut hotbar {
+            let id = BlockId::from_le_bytes(take(&mut cursor, 2)?.try_into().unwrap());
+            if id != EMPTY_SLOT {
+                if !is_selectable(id) {
+                    return Err(invalid_data("快捷栏方块无效"));
+                }
+                *item = Some(id);
+            }
+        }
+    }
     let slot = take(&mut cursor, 1)?[0] as usize;
     let mined = read_u64(&mut cursor)?;
     let placed = read_u64(&mut cursor)?;
@@ -250,12 +275,21 @@ pub fn load_world(path: &Path) -> io::Result<(World, SaveMeta)> {
         || !pitch.is_finite()
         || !hour.is_finite()
         || !play_seconds.is_finite()
-        || page >= PALETTE_PAGES
         || slot >= 9
     {
         return Err(invalid_data("存档玩家状态无效"));
     }
-    let world = World::from_parts(seed, blocks).ok_or_else(|| invalid_data("世界数据无效"))?;
+    let world = match (version, encoding) {
+        (4, 0 | 1) => {
+            let bytes = decode_save_blocks(encoding, payload, block_len)?;
+            if bytes.contains(&EXTENDED) {
+                return Err(invalid_data("v4 存档包含未知方块"));
+            }
+            World::from_legacy(seed, bytes).ok_or_else(|| invalid_data("世界数据无效"))?
+        }
+        (SAVE_VERSION, 2) => SaveSections::unpack(seed, payload)?,
+        _ => return Err(invalid_data("存档版本与方块编码不匹配")),
+    };
     let meta = SaveMeta {
         player_pos: Vec3::new(px, py, pz),
         yaw,
@@ -263,11 +297,11 @@ pub fn load_world(path: &Path) -> io::Result<(World, SaveMeta)> {
         flying,
         hour: hour.rem_euclid(24.0),
         time_frozen,
-        page,
+        hotbar,
         slot,
         mined,
         placed,
         play_seconds,
     };
-    Ok((world, meta))
+    Ok((world, meta, version))
 }

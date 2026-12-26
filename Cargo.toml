@@ -1,6 +1,6 @@
 [package]
 name = "octopus"
-version = "1.1.2"
+version = "1.2.0"
 edition = "2021"
 description = "A real-time voxel sandbox rendered inside your terminal"
 

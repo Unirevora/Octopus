@@ -2,7 +2,7 @@
 //! build and its regression tests. The local Minecraft edition does not
 //! compile this module into the running game.
 use super::*;
-use crate::math::{hash2_i, hash3_i, hash_u32, hash_unit, TAU};
+use crate::math::{hash2_i, hash3_i, hash_u32, hash_unit, smoothstep, TAU};
 
 #[path = "base.rs"]
 mod base;
@@ -12,6 +12,8 @@ mod decor;
 mod materials;
 #[path = "plants.rs"]
 mod plants;
+#[path = "shapes.rs"]
+mod shaped;
 #[path = "variants.rs"]
 mod variants;
 
@@ -312,7 +314,7 @@ fn opaque(color: Vec3) -> Texel {
 }
 
 #[inline]
-fn block_seed(block: u8, face: FaceInfo, bx: i32, by: i32, bz: i32) -> u32 {
+fn block_seed(block: BlockId, face: FaceInfo, bx: i32, by: i32, bz: i32) -> u32 {
     let base = 0x72b4_d109u32 ^ (block as u32).wrapping_mul(0x9e37_79b1);
     let h = hash3_i(bx, by, bz, base);
     let face_bits = ((face.axis as u32) & 3) | ((face.neg as u32) << 2);
@@ -335,12 +337,15 @@ fn seed_unit(seed: u32, salt: u32) -> f32 {
 }
 
 pub(super) fn texel(
-    block: u8,
+    block: BlockId,
     face: FaceInfo,
     tx: usize,
     ty: usize,
     (bx, by, bz): (i32, i32, i32),
 ) -> Texel {
+    if block >= SHAPE_START && shape(block) != Shape::Cube {
+        return shaped::sample_shape(block, face, tx, ty, (bx, by, bz));
+    }
     let seed = block_seed(block, face, bx, by, bz);
 
     match block {
@@ -479,12 +484,15 @@ pub(super) fn texel(
         RED_MUSHROOM => mushroom_pixel(true, tx, ty, seed),
         BROWN_MUSHROOM => mushroom_pixel(false, tx, ty, seed),
         DEAD_BUSH => dead_bush_pixel(tx, ty, seed),
-        EXPANSION_START..=LAST_BLOCK_ID => materials::sample_material(block, face, tx, ty, seed),
+        EXPANSION_START..=HAY_BLOCK_Z => {
+            materials::sample_material(block, face, tx, ty, seed, (bx, by, bz))
+        }
         _ => opaque(Vec3::new(1.0, 0.0, 1.0)),
     }
 }
 
-pub(super) fn swatch(block: u8) -> Vec3 {
+#[cfg(test)]
+pub(super) fn swatch(block: BlockId) -> Vec3 {
     match block {
         AIR => Vec3::ZERO,
         GRASS => hex(0x7f7142),
@@ -513,7 +521,7 @@ pub(super) fn swatch(block: u8) -> Vec3 {
     }
 }
 
-pub(super) fn icon(block: u8) -> [Vec3; 4] {
+pub(super) fn icon(block: BlockId) -> [Vec3; 4] {
     match block {
         GRASS => [hex(0x79b84a), hex(0x6aa63f), hex(0x866043), hex(0x6a4932)],
         DIRT => [hex(0x92704a), hex(0x9d7850), hex(0x79553a), hex(0x6a4932)],

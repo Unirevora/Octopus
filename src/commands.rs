@@ -1,4 +1,4 @@
-use crate::block::{palette_block, BLOCK_COUNT, PALETTE_PAGES};
+use crate::block::{is_selectable, BlockId, BLOCK_COUNT};
 use crate::settings::RenderQuality;
 use crate::world::{seed_from_text, WORLD_X, WORLD_Y, WORLD_Z};
 
@@ -15,12 +15,12 @@ pub enum CommandAction {
     },
     TeleportSpawn,
     SetFlying(Option<bool>),
-    GiveBlock(u8),
+    GiveBlock(BlockId),
     SetBlock {
         x: i32,
         y: i32,
         z: i32,
-        block: u8,
+        block: BlockId,
     },
     Fill {
         x1: i32,
@@ -29,7 +29,7 @@ pub enum CommandAction {
         x2: i32,
         y2: i32,
         z2: i32,
-        block: u8,
+        block: BlockId,
     },
     ShowSeed,
     NewWorld(u64),
@@ -79,7 +79,7 @@ pub static COMMAND_SPECS: [CommandSpec; 17] = [
         name: "give",
         usage: "/give <block>",
         template: "/give ",
-        summary: "选择指定方块到材料栏（支持中英文名称）",
+        summary: "选择指定方块到快捷栏（支持中英文名称）",
         aliases: &["给予"],
     },
     CommandSpec {
@@ -553,7 +553,7 @@ pub fn parse_seed_argument(token: &str) -> u64 {
     seed_from_text(&normalized)
 }
 
-pub fn parse_block_any(token: &str) -> Option<u8> {
+fn parse_block_any(token: &str) -> Option<BlockId> {
     let normalized = normalize_input(token);
     if normalized.is_empty() {
         return None;
@@ -564,30 +564,20 @@ pub fn parse_block_any(token: &str) -> Option<u8> {
         .collect::<Vec<_>>()
         .join("_");
     if key.bytes().all(|byte| byte.is_ascii_digit()) {
-        let id = key.parse::<u8>().ok()?;
+        let id = key.parse::<BlockId>().ok()?;
         return (id < BLOCK_COUNT).then_some(id);
     }
+    let key = key.strip_prefix("minecraft:").unwrap_or(&key);
     BLOCK_ALIASES
         .iter()
-        .position(|aliases| aliases.contains(&key.as_str()))
-        .map(|index| index as u8)
-        .or_else(|| crate::block::lookup_material(&key))
+        .position(|aliases| aliases.contains(&key))
+        .map(|index| index as BlockId)
+        .or_else(|| crate::block::lookup_material(key))
+        .or_else(|| crate::block::lookup_shape(key))
 }
 
-pub fn parse_block_hotbar(token: &str) -> Option<u8> {
-    let block = parse_block_any(token)?;
-    hotbar_position(block).map(|_| block)
-}
-
-pub fn hotbar_position(block: u8) -> Option<(usize, usize)> {
-    for page in 0..PALETTE_PAGES {
-        for slot in 0..9 {
-            if palette_block(page, slot) == Some(block) {
-                return Some((page, slot));
-            }
-        }
-    }
-    None
+pub fn parse_block_hotbar(token: &str) -> Option<BlockId> {
+    parse_block_any(token).filter(|&id| is_selectable(id))
 }
 
 pub fn parse_command(input: &str) -> Result<CommandAction, String> {
@@ -826,7 +816,7 @@ fn parse_give(args: &[String]) -> Result<CommandAction, String> {
     match parse_block_hotbar(&args[0]) {
         Some(block) => Ok(CommandAction::GiveBlock(block)),
         None => Err(format!(
-            "“{}”不是可放入材料栏的方块。{}",
+            "“{}”不是可放入快捷栏的方块。{}",
             args[0], GIVE_USAGE
         )),
     }
@@ -874,7 +864,7 @@ fn looks_like_integer(token: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn parse_block_token(token: &str, usage: &str) -> Result<u8, String> {
+fn parse_block_token(token: &str, usage: &str) -> Result<BlockId, String> {
     parse_block_any(token).ok_or_else(|| {
         format!(
             "未找到方块“{}”。{}（支持中英文名称或 0–{} 的方块 ID，例如 air、stone、水）",

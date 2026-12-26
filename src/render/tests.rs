@@ -13,7 +13,7 @@ fn test_pool() -> WorkerPool {
 fn blank_world(seed: u64) -> World {
     World::from_parts(
         seed,
-        vec![AIR; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
+        vec![AIR as u8; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
     )
     .unwrap()
 }
@@ -77,7 +77,7 @@ fn plant_selection_draws_a_compact_non_collision_outline() {
         normal: Vec3::UP,
         dist: 2.5,
     };
-    draw_selection_outline(&mut frame, 96, 64, &basis, &plant_hit, 0.0);
+    draw_selection_outline(&mut frame, 96, 64, &basis, &plant_hit, 0.0, None);
     let plant_pixels = frame
         .iter()
         .zip(&before)
@@ -93,7 +93,7 @@ fn plant_selection_draws_a_compact_non_collision_outline() {
         ..plant_hit
     };
     let mut stone_frame = before.clone();
-    draw_selection_outline(&mut stone_frame, 96, 64, &basis, &stone_hit, 0.0);
+    draw_selection_outline(&mut stone_frame, 96, 64, &basis, &stone_hit, 0.0, None);
     let stone_pixels = stone_frame
         .iter()
         .zip(&before)
@@ -126,6 +126,7 @@ fn plants_stay_light_transparent_and_shade_independently_of_view_side() {
 
     let down = LightRay::new(Vec3::new(0.0, -1.0, 0.0));
     let open_plant = light_visibility(
+        &world,
         &grids,
         &LightOrigin::new(Vec3::new(10.5, 11.5, 10.5)),
         &down,
@@ -136,6 +137,7 @@ fn plants_stay_light_transparent_and_shade_independently_of_view_side() {
         "open-sky rays must pass through a plant cell"
     );
     let under_leaves = light_visibility(
+        &world,
         &grids,
         &LightOrigin::new(Vec3::new(12.5, 11.5, 10.5)),
         &down,
@@ -198,7 +200,7 @@ fn water_and_history_follow_view_and_world_changes() {
     assert!(refract(oblique, Vec3::UP, 1.333).is_none());
     let mut world = World::from_parts(
         1,
-        vec![AIR; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
+        vec![AIR as u8; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
     )
     .unwrap();
     for x in 8..24 {
@@ -351,7 +353,7 @@ fn renderer_produces_a_rich_image_and_overlays_are_safe() {
         normal: Vec3::UP,
         dist: 2.0,
     };
-    draw_selection_outline(&mut renderer.pixels, w, h, &basis, &hit, 0.0);
+    draw_selection_outline(&mut renderer.pixels, w, h, &basis, &hit, 0.0, None);
 }
 
 #[test]
@@ -472,7 +474,7 @@ fn reference_light_visibility(world: &World, origin: Vec3, dir: Vec3, max_dist: 
 fn optimized_light_visibility_matches_reference_dda() {
     let mut world = World::from_parts(
         3,
-        vec![AIR; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
+        vec![AIR as u8; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
     )
     .unwrap();
     for x in 24..72 {
@@ -498,9 +500,24 @@ fn optimized_light_visibility_matches_reference_dda() {
     let mut grids = WorldGrids::new();
     sync_test_grids(&mut grids, &world);
     let mut rng = Rng::new(91);
-    for i in 0..6000 {
+    for i in 0..18000 {
         if i % 1500 == 0 {
-            grids.prepare_shadows([0, 4, 16, 64][i / 1500]);
+            let phase = i / 1500;
+            if phase < 4 {
+                grids.prepare_shadows([0, 4, 16, 64][phase]);
+            } else {
+                let dirs = [
+                    [1, 1],
+                    [-1, 1],
+                    [1, -1],
+                    [-1, -1],
+                    [0, -1],
+                    [1, 0],
+                    [0, 1],
+                    [-1, 0],
+                ];
+                grids.prepare_directional_shadows(12, dirs[phase - 4]);
+            }
         }
         let origin = Vec3::new(
             28.0 + rng.next_f32() * 40.0,
@@ -516,6 +533,7 @@ fn optimized_light_visibility_matches_reference_dda() {
         let max_dist = if rng.next_f32() < 0.5 { 54.0 } else { 76.0 };
         assert_eq!(
             light_visibility(
+                &world,
                 &grids,
                 &LightOrigin::new(origin),
                 &LightRay::new(dir),
@@ -531,7 +549,7 @@ fn optimized_light_visibility_matches_reference_dda() {
 fn world_grids_and_ao_cache_match_direct_lookups() {
     let mut world = World::from_parts(
         5,
-        vec![AIR; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
+        vec![AIR as u8; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
     )
     .unwrap();
     world.set(10, 10, 10, STONE);
@@ -592,7 +610,7 @@ fn world_grids_and_ao_cache_match_direct_lookups() {
 fn incremental_world_grid_updates_match_a_full_rebuild() {
     let mut world = World::from_parts(
         17,
-        vec![AIR; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
+        vec![AIR as u8; crate::world::WORLD_X * crate::world::WORLD_Y * crate::world::WORLD_Z],
     )
     .unwrap();
     world.set(200, 30, 260, STONE);
@@ -726,4 +744,67 @@ fn skyline_culling_matches_full_walk_in_all_quadrants() {
     for (index, (a, b)) in reference.iter().zip(sample(&grids)).enumerate() {
         assert_eq!(*a, b, "ray {index}");
     }
+}
+
+#[test]
+fn model_rays_and_shadows_follow_state_after_a_grid_rebuild_or_an_edit() {
+    let mut world = blank_world(72);
+    let mut grids = WorldGrids::new();
+    let pool = test_pool();
+    let fixed = (10, 32, 10);
+    let ray = Vec3::new(0., 0., -1.);
+    let point = |x: f32, y: f32| Vec3::new(10. + x, 32. + y, 12.);
+    let pick = |w: &World, x, y| w.raycast(point(x, y), ray, 4.);
+    let visible = |w: &World, g: &WorldGrids, x, y| {
+        light_visibility(
+            w,
+            g,
+            &LightOrigin::new(point(x, y)),
+            &LightRay::new(ray),
+            2.5,
+        )
+    };
+    let set = |w: &mut World, id| assert!(w.set(fixed.0, fixed.1, fixed.2, id));
+    let upper = with_state(OAK_SLAB, 1);
+    set(&mut world, upper);
+    world.set(10, 32, 8, BRICK);
+    world.set(12, 32, 10, with_state(GLASS_PANE, 1));
+    grids.sync_parallel(&world, &pool);
+    assert_eq!(pick(&world, 0.5, 0.75).unwrap().block, upper);
+    assert_eq!(pick(&world, 0.5, 0.25).unwrap().block, BRICK);
+    assert_eq!(visible(&world, &grids, 0.5, 0.75), 0.);
+    assert_eq!(visible(&world, &grids, 0.5, 0.25), 1.);
+    assert_eq!(grids.column_tops[12 | (10 << Z_STRIDE_SHIFT)], 0);
+    set(&mut world, OAK_STAIRS);
+    let tread = world
+        .raycast(Vec3::new(10.5, 34., 10.8), -Vec3::UP, 2.)
+        .unwrap();
+    assert_eq!((tread.dist, tread.normal), (1.5, Vec3::UP));
+    assert_eq!(pick(&world, 0.4, 0.75).unwrap().dist, 1.5);
+    set(&mut world, OAK_FENCE);
+    world.set(11, 32, 10, STONE);
+    grids.sync_parallel(&world, &pool);
+    assert_eq!(pick(&world, 0.8, 0.5).unwrap().block, OAK_FENCE);
+    assert_eq!(pick(&world, 0.8, 0.65).unwrap().block, BRICK);
+    assert_eq!(visible(&world, &grids, 0.8, 0.65), 1.);
+    set(&mut world, with_state(OAK_FENCE_GATE, 4));
+    grids.sync_parallel(&world, &pool);
+    assert_eq!(visible(&world, &grids, 0.5, 0.5), 1.);
+    assert_eq!(pick(&world, 0.5, 0.5).unwrap().block, BRICK);
+    set(&mut world, OAK_FENCE_GATE);
+    grids.sync_parallel(&world, &pool);
+    assert_eq!(visible(&world, &grids, 0.5, 0.5), 0.);
+    assert_eq!(pick(&world, 0.5, 0.5).unwrap().block, OAK_FENCE_GATE);
+    set(&mut world, with_state(OAK_DOOR, 4 | 16));
+    assert_eq!(pick(&world, 0.5, 0.5).unwrap().block, BRICK);
+    assert_eq!(
+        pick(&world, 0.92, 0.5).unwrap().block,
+        with_state(OAK_DOOR, 4 | 16)
+    );
+    let mut rebuilt = WorldGrids::new();
+    rebuilt.sync_parallel(&world, &pool);
+    grids.sync_parallel(&world, &pool);
+    assert_eq!(rebuilt.column_tops, grids.column_tops);
+    assert_eq!(rebuilt.light_classes, grids.light_classes);
+    assert_eq!(rebuilt.solid_bits, grids.solid_bits);
 }
